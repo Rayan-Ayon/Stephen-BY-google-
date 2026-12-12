@@ -1,4 +1,5 @@
 import { recordExamAttempt } from '@/lib/telemetryEgress';
+import { getWorkspaceScopedStorageKey } from '@/workspaceContext';
 
 export type IeltsSkill = 'listening' | 'reading' | 'writing' | 'speaking';
 
@@ -51,10 +52,12 @@ export interface WritingCriteria {
 export const roundToHalf = (v: number) => Math.round(v * 2) / 2;
 export const clampBand = (v: number) => Math.max(4, Math.min(9, roundToHalf(v)));
 
-export const ieltsKey = (suffix: string) => `stephen_enterprise_farmgate_ielts_${suffix}`;
-export const ATTEMPTS_KEY = ieltsKey('attempts');
+export const ieltsKey = (suffix: string) =>
+    getWorkspaceScopedStorageKey(`stephen_enterprise_farmgate_ielts_${suffix}`);
+export const ATTEMPTS_KEY = 'stephen_enterprise_farmgate_ielts_attempts';
 
-export const getUserAttemptsKey = (userId?: string) => (userId ? `stephen_${userId}_ielts_attempts` : ATTEMPTS_KEY);
+export const getUserAttemptsKey = (userId?: string) =>
+    getWorkspaceScopedStorageKey(userId ? `stephen_${userId}_ielts_attempts` : ATTEMPTS_KEY);
 
 export const readJson = <T>(key: string, fallback: T): T => {
     if (typeof window === 'undefined') return fallback;

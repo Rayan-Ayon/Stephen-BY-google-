@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { toast } from 'sonner';
 import IELTSListeningExam from './enterprise/ielts/IELTSListeningExam';
+import PaperEssayScanner from './enterprise/ielts/PaperEssayScanner';
 import ModuleHistorySection from './enterprise/history/ModuleHistorySection';
 import ExamLauncherFlow from './onboarding/ExamLauncherFlow';
 
@@ -184,6 +184,7 @@ export default function ListeningHubView({ userEmail, onExamStateChange }: Liste
   const [activeTab, setActiveTab] = useState<'academic' | 'general'>('academic');
   const [expandedSeriesId, setExpandedSeriesId] = useState<string | null>(null);
   const [showExam, setShowExam] = useState<boolean>(false);
+  const [showCustomScanModal, setShowCustomScanModal] = useState<boolean>(false);
   const [examSourceType, setExamSourceType] = useState<'cambridge' | 'mock_series'>('cambridge');
   const [examBookNumber, setExamBookNumber] = useState<number>(7);
   const [examTestNumber, setExamTestNumber] = useState<number>(1);
@@ -416,7 +417,7 @@ export default function ListeningHubView({ userEmail, onExamStateChange }: Liste
                 </p>
               </div>
               <button
-                onClick={() => toast.info('Custom Audio AI Practice is in private beta.')}
+                onClick={() => setShowCustomScanModal(true)}
                 className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl px-6 py-3 transition-all shadow-lg shadow-emerald-500/20 whitespace-nowrap flex-shrink-0"
               >
                 Start Custom Audio Test
@@ -443,6 +444,24 @@ export default function ListeningHubView({ userEmail, onExamStateChange }: Liste
           </div>
         </section>
       </div>
+
+      {showCustomScanModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setShowCustomScanModal(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] rounded-2xl overflow-hidden border border-zinc-800 bg-neutral-950 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PaperEssayScanner
+              defaultTaskType="task1"
+              contextLabel="LISTENING HUB · CAMERA / IMAGE OCR & CUSTOM AI SCAN"
+              onClose={() => setShowCustomScanModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -9,6 +9,8 @@ import { IELTS_PART2_RULES_SCRIPT, stopAllAudio } from '@/services/speaking/spea
 import CueCardTaskCard from '@/components/enterprise/speaking/CueCardTaskCard';
 import SpeakingAnalysisView from '@/components/enterprise/speaking/SpeakingAnalysisView';
 import { supabase } from '@/lib/supabaseClient';
+import { API_BASE_URL } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import { addAttempt } from '@/components/enterprise/ielts/ieltsShared';
 import { recordPartPracticeAttempt } from '@/services/part-practice/partPracticeHistoryService';
 
@@ -621,7 +623,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
 
-            const response = await fetch('/api/ielts/evaluate-speaking', {
+            const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate-speaking`, {
                 method: 'POST',
                 headers: {
                     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -820,7 +822,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
 
-            const response = await fetch('/api/ielts/evaluate-speaking', {
+            const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate-speaking`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1034,12 +1036,16 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
             return;
         }
 
-        // 6. Resilient LocalStorage Registry: speaking_attempts_history (prepend new attempt)
+        // 6. Resilient LocalStorage Registry: workspace-scoped speaking_attempts_history (prepend new attempt)
         try {
-            const rawHist = localStorage.getItem('speaking_attempts_history');
+            const { data: { session: spSession } } = await supabase.auth.getSession();
+            const spHistKey = getWorkspaceScopedStorageKey(
+                spSession?.user?.id ? `stephen_${spSession.user.id}_speaking_attempts` : 'speaking_attempts_history'
+            );
+            const rawHist = localStorage.getItem(spHistKey);
             const histList = rawHist ? JSON.parse(rawHist) : [];
             const nextHist = [attemptRecord, ...histList.filter((a: any) => a.id !== attemptId)].slice(0, 50);
-            localStorage.setItem('speaking_attempts_history', JSON.stringify(nextHist));
+            localStorage.setItem(spHistKey, JSON.stringify(nextHist));
             window.dispatchEvent(new Event('speaking_attempts_updated'));
         } catch (e) {
             console.warn('[LocalStorage] speaking_attempts_history note:', e);
@@ -1073,6 +1079,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
         // 8. Supabase table exam_attempts write (module: 'speaking')
         try {
             const { data: { session } } = await supabase.auth.getSession();
+            const wsTag = getActiveWorkspaceTag();
             await (supabase as any).from('exam_attempts').insert([{
                 user_id: session?.user?.id ?? null,
                 test_id: currentExamId,
@@ -1091,6 +1098,8 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
                 test_number: Number(activeTest),
                 category: category || 'academic',
                 status: 'COMPLETED',
+                org_id: wsTag.org_id,
+                workspace_scope: wsTag.workspace_scope,
             }]);
         } catch (err) {
             console.warn('[Supabase] exam_attempts write note:', err);

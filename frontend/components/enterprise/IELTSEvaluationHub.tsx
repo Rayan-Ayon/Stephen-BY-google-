@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useWorkspace, type Workspace } from '../../workspaceContext';
+import { useWorkspace } from '../../workspaceContext';
 import IELTSDashboard from './ielts/IELTSDashboard';
 import IELTSSimulationRunner from './ielts/IELTSSimulationRunner';
 import IELTSWritingExam from './ielts/IELTSWritingExam';
@@ -42,13 +42,6 @@ const readRail = (): boolean => {
     return raw === '1';
 };
 
-const FALLBACK_FARMGATE: Workspace = {
-    id: 'farmgate',
-    type: 'enterprise',
-    name: 'Farmgate Executive Batch',
-    code: 'FARMGATE-2026',
-};
-
 interface IELTSEvaluationHubProps {
     userEmail?: string;
     onExamStateChange?: (active: boolean) => void;
@@ -61,7 +54,7 @@ interface IELTSEvaluationHubProps {
 }
 
 const IELTSEvaluationHub: React.FC<IELTSEvaluationHubProps> = ({ userEmail, onExamStateChange, exitPulse, onLockedNavigationAttempt, initialView = 'dashboard', initialWritingSubView = 'dashboard', hideInternalNav = false, onNavigate }) => {
-    const { activeWorkspace, workspaces, setActiveWorkspace } = useWorkspace();
+    const { activeWorkspace } = useWorkspace();
     const [view, setView] = useState<IeltsView>(initialView);
     const [isCollapsed, setIsCollapsed] = useState<boolean>(readRail);
     const [examRunning, setExamRunning] = useState(false);
@@ -109,39 +102,6 @@ const IELTSEvaluationHub: React.FC<IELTSEvaluationHubProps> = ({ userEmail, onEx
         });
     };
 
-    const isFarmgate = activeWorkspace.type === 'enterprise' && activeWorkspace.id === 'farmgate';
-
-    if (!isFarmgate) {
-        const farmgate = workspaces.find((w) => w.type === 'enterprise' && w.id === 'farmgate') ?? FALLBACK_FARMGATE;
-        return (
-            <div className="w-full flex justify-center py-8 px-6 overflow-y-auto">
-                <div className="w-full max-w-3xl mx-auto space-y-6">
-                    <header className="flex items-start justify-between">
-                        <div>
-                            <h1 className="text-2xl font-semibold tracking-tight text-white">IELTS Evaluation</h1>
-                            <p className="text-sm text-neutral-400 mt-1">Full computer-delivered test simulation and band tracking.</p>
-                        </div>
-                        <span className="text-[10px] uppercase tracking-wider text-amber-400/90 bg-amber-400/10 border border-amber-400/20 rounded-full px-3 py-1 whitespace-nowrap">Enterprise</span>
-                    </header>
-
-                    <div className="rounded-2xl border border-neutral-800 bg-surface p-10 text-center">
-                        <p className="text-4xl mb-4 opacity-50">🔒</p>
-                        <h2 className="text-lg font-semibold tracking-tight text-white">Workspace required</h2>
-                        <p className="text-sm text-neutral-400 mt-2 max-w-md mx-auto">
-                            IELTS Evaluation lives in the <span className="text-neutral-200">Farmgate Executive Batch</span> enterprise workspace. Switch workspaces to access the exam suite and band tracker.
-                        </p>
-                        <button
-                            onClick={() => setActiveWorkspace(farmgate)}
-                            className="mt-6 px-5 py-2.5 rounded-lg bg-white text-black text-xs font-semibold uppercase tracking-widest transition-colors hover:bg-neutral-200"
-                        >
-                            Switch to Farmgate Executive Batch
-                        </button>
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
     const isSimulation = view === 'sprint' || view === 'express' || view === 'mock';
 
     const renderNavItem = (item: IeltsNavItem) => (
@@ -178,7 +138,7 @@ const IELTSEvaluationHub: React.FC<IELTSEvaluationHubProps> = ({ userEmail, onEx
                 <div className={`${isCollapsed ? 'flex items-center justify-center mb-3 pb-3 border-b border-zinc-800' : 'flex flex-col gap-1.5 mb-3 pb-3 border-b border-zinc-800'}`}>
                     {!isCollapsed && (
                         <div className="flex items-center justify-between">
-                            <span className="text-[10px] uppercase tracking-wider text-amber-400/90 bg-amber-400/10 border border-amber-400/20 rounded-full px-2.5 py-1 whitespace-nowrap">Farmgate · Enterprise</span>
+                            <span className="text-[10px] uppercase tracking-wider text-amber-400/90 bg-amber-400/10 border border-amber-400/20 rounded-full px-2.5 py-1 whitespace-nowrap">{activeWorkspace.type === 'enterprise' ? `${activeWorkspace.name} · Enterprise` : 'Personal · IELTS'}</span>
                             <button
                                 onClick={toggleRail}
                                 title="Collapse sidebar"
@@ -291,7 +251,7 @@ const IELTSEvaluationHub: React.FC<IELTSEvaluationHubProps> = ({ userEmail, onEx
 
                 {!isCollapsed && (
                     <p className="text-[10px] uppercase tracking-wider text-neutral-600 mt-6">
-                        Data scope: Farmgate enterprise
+                        Data scope: {activeWorkspace.type === 'enterprise' ? activeWorkspace.name : 'Personal account'}
                     </p>
                 )}
             </aside>}
@@ -314,7 +274,7 @@ const IELTSEvaluationHub: React.FC<IELTSEvaluationHubProps> = ({ userEmail, onEx
                         )}
                     </>
                 ) : view === 'dashboard' ? (
-                    <IELTSDashboard onNavigate={onNavigate} />
+                    <IELTSDashboard userEmail={userEmail} onNavigate={onNavigate} />
                 ) : (
                     <>
                         {view === 'writing' && writingSubView === 'dashboard' && (

@@ -31,6 +31,8 @@ import {
 import { toast } from 'sonner';
 import { supabase } from '@/supabaseClient';
 import AIRewriterHistoryModal, { RewriterHistoryRecord } from './enterprise/writing/AIRewriterHistoryModal';
+import { API_BASE_URL, parseApiError } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceHeaders } from '@/workspaceContext';
 
 // ── Types ──
 
@@ -258,89 +260,35 @@ export const AIRewriterView: React.FC<AIRewriterViewProps> = ({ userEmail, onNav
         try {
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
-            const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-            const res = await fetch(`${API_BASE}/api/ielts/writing/diagnostic`, {
+            const wsTag = getActiveWorkspaceTag();
+            const res = await fetch(`${API_BASE_URL}/api/ielts/writing/diagnostic`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
+                    ...getWorkspaceHeaders(),
                     ...(token ? { "Authorization": `Bearer ${token}` } : {})
                 },
                 body: JSON.stringify({
                     essay_text: inputText,
                     task_type: taskType,
                     target_band: targetBand,
-                    prompt_text: SAMPLE_ESSAYS[taskType]?.prompt || null
+                    prompt_text: SAMPLE_ESSAYS[taskType]?.prompt || null,
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                 })
             });
 
             if (!res.ok) {
-                throw new Error(`Server returned ${res.status}`);
+                const parsed = await parseApiError(res, 'Writing diagnostic failed');
+                throw new Error(parsed.message);
             }
 
             const data: WritingDiagnosticResult = await res.json();
             setDiagnosticResult(data);
             toast.success("Cambridge 4-pillar evaluation complete!");
-        } catch (err) {
-            console.warn("Backend diagnostic call failed, activating deterministic Cambridge engine:", err);
-            // Deterministic offline fallback
-            const words = inputText.split(/\s+/).filter(Boolean);
-            const wc = words.length;
-            const penalty = wc < minWords ? 1.0 : 0.0;
-            const baseBand = Math.max(5.0, 7.5 - penalty);
-
-            const fallback: WritingDiagnosticResult = {
-                overall_band: baseBand,
-                criteria_scores: {
-                    tr: {
-                        score: baseBand,
-                        feedback: wc < minWords
-                            ? `Response is under-length (${wc}/${minWords} words). Ideas require fuller development and supporting evidence.`
-                            : "Addresses all parts of the task with a discernible position. Further elaboration of nuanced counter-perspectives recommended.",
-                        fixes: ["Develop Body Paragraph 2 with empirical support", "Ensure thesis statement unambiguously answers prompt"]
-                    },
-                    cc: {
-                        score: 7.0,
-                        feedback: "Clear paragraph organization with appropriate central topics. Cohesion is effective though occasionally mechanical with formulaic linkers.",
-                        fixes: ["Employ referential pronouns instead of sentence-initial adverbials", "Vary discourse transitions naturally across paragraphs"]
-                    },
-                    lr: {
-                        score: 7.5,
-                        feedback: "Displays awareness of academic style with good lexical resource. Occasional informal colloquialisms restrict upper-band potential.",
-                        fixes: ["Replace general verbs with precise collocations", "Avoid informal colloquial idioms in formal essays"]
-                    },
-                    gra: {
-                        score: 7.5,
-                        feedback: "Good range of complex structures with accurate punctuation. Minor slips in subordinate clause agreement.",
-                        fixes: ["Introduce fronted participial phrases", "Audit subject-verb agreement in complex conditional clauses"]
-                    }
-                },
-                diff_chunks: [
-                    { type: 'unchanged', text: inputText.slice(0, 140) },
-                    {
-                        type: 'removed',
-                        text: " has brought numerous benefits ",
-                        explanation: "Replaced generic 'brought numerous benefits' with 'conferred profound socioeconomic utility' to elevate Lexical Resource from Band 6.0 to 8.5."
-                    },
-                    {
-                        type: 'added',
-                        text: " has conferred profound socioeconomic utility ",
-                        explanation: "Replaced generic 'brought numerous benefits' with 'conferred profound socioeconomic utility' to elevate Lexical Resource from Band 6.0 to 8.5."
-                    },
-                    { type: 'unchanged', text: inputText.slice(140) }
-                ],
-                band_9_full_text: inputText.replace("has brought numerous benefits", "has conferred profound socioeconomic utility"),
-                high_yield_collocations: [
-                    "conferred profound utility",
-                    "socioeconomic paradigm",
-                    "democratized access",
-                    "mitigate systemic externalities",
-                    "judicious regulatory oversight"
-                ],
-                lexical_index: lexicalIndex,
-                complexity_ratio: sentenceComplexity
-            };
-            setDiagnosticResult(fallback);
-            toast.success("Cambridge 4-pillar evaluation generated.");
+        } catch (err: any) {
+            console.error("Backend diagnostic call failed:", err);
+            toast.error(err?.message || "Writing diagnostic AI service unavailable. Please retry.");
         } finally {
             setIsAnalyzing(false);
         }
@@ -358,128 +306,35 @@ export const AIRewriterView: React.FC<AIRewriterViewProps> = ({ userEmail, onNav
         try {
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
-            const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-            const res = await fetch(`${API_BASE}/api/ielts/writing/generate-model`, {
+            const wsTag = getActiveWorkspaceTag();
+            const res = await fetch(`${API_BASE_URL}/api/ielts/writing/generate-model`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
+                    ...getWorkspaceHeaders(),
                     ...(token ? { "Authorization": `Bearer ${token}` } : {})
                 },
                 body: JSON.stringify({
                     task_type: taskType,
                     prompt_text: promptInput,
                     image_base64: uploadedImageBase64,
-                    target_band: targetBand
+                    target_band: targetBand,
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                 })
             });
 
             if (!res.ok) {
-                throw new Error(`Server returned ${res.status}`);
+                const parsed = await parseApiError(res, 'Model answer generation failed');
+                throw new Error(parsed.message);
             }
 
             const data: ModelAnswerResult = await res.json();
             setModelResult(data);
             toast.success("Band 9.0 benchmark synthesized!");
-        } catch (err) {
-            console.warn("Backend model generator call failed, activating benchmark synthesizer:", err);
-            // Realistic Band 9 fallback
-            const isTask1 = taskType.includes('task1');
-            const fallback: ModelAnswerResult = {
-                task_type: taskType,
-                prompt_summary: promptInput || "Visual Trend / Essay Prompt Analysis",
-                extracted_data_trends: isTask1
-                    ? ["Peak sector allocation achieved at 41%", "Uninterrupted contraction observed in municipal administration"]
-                    : ["Technological democratization balances automation externalities"],
-                sections: isTask1 ? [
-                    {
-                        section_key: "intro",
-                        title: "Introduction & Paraphrase",
-                        text: "The provided graphic delineates the proportional expenditure across distinct public utility sectors over a five-year period between 2018 and 2023.",
-                        highlight_type: "thesis",
-                        examiner_notes: "Establishes contextual parameters, timeline, and metric units with high lexical precision."
-                    },
-                    {
-                        section_key: "overview",
-                        title: "Overview Statement (Band 7+ Critical Criterion)",
-                        text: "Overall, it is immediately apparent that infrastructure investment experienced a steady upward trajectory throughout the timeframe, whereas administrative allocations exhibited a corresponding contraction. Furthermore, educational funding remained consistently the most substantial financial outlay.",
-                        highlight_type: "overview",
-                        examiner_notes: "Crucial Band 9 factor: highlights the primary macro-trends without prematurely quoting granular figures."
-                    },
-                    {
-                        section_key: "trend_1",
-                        title: "Key Trend Feature 1: Primary Outlays",
-                        text: "In terms of leading expenditures, education commenced at 34% in 2018 before climbing progressively to peak at 41% by the conclusion of the surveyed interval. A similar upward momentum was observed in healthcare, which surged from an initial 18% to finish at a notable 26%.",
-                        highlight_type: "body",
-                        examiner_notes: "Deploys precise comparative verbs ('climbed progressively', 'surged from an initial')."
-                    },
-                    {
-                        section_key: "trend_2",
-                        title: "Key Trend Feature 2: Contrasts & Outliers",
-                        text: "Conversely, administrative overhead suffered an uninterrupted decline, falling steeply from 25% down to a modest 11%. Meanwhile, ancillary municipal expenditures registered negligible oscillation, hovering tightly within a marginal range of 9% to 11%.",
-                        highlight_type: "body",
-                        examiner_notes: "Balances high-yield academic vocabulary ('uninterrupted decline', 'negligible oscillation') with strict data accuracy."
-                    }
-                ] : [
-                    {
-                        section_key: "intro_thesis",
-                        title: "Introduction & Thesis Statement",
-                        text: "In contemporary discourse, the ubiquity of technological integration has precipitated intense academic contention. While a vocal contingent argues that rapid digital automation diminishes authentic interpersonal engagement, I contend that its capacity to democratize information and streamline global productivity fundamentally outweighs its associated societal drawbacks.",
-                        highlight_type: "thesis",
-                        examiner_notes: "Clear, unambiguous thesis statement directly addressing the prompt with a nuanced author position."
-                    },
-                    {
-                        section_key: "body_1",
-                        title: "Body Paragraph 1: Primary Argument & Evidence",
-                        text: "The preeminent virtue of technological proliferation lies in its profound capacity to dismantle historical barriers to education and commerce. Through cloud-based knowledge repositories and digital pedagogical platforms, individuals across disadvantaged socioeconomic strata now access world-class curricula formerly sequestered within elite institutions. Consequently, this democratization cultivates human capital on an unprecedented global scale.",
-                        highlight_type: "body",
-                        examiner_notes: "Well-developed central idea with cause-and-effect logical chaining ('Through...', 'Consequently...')."
-                    },
-                    {
-                        section_key: "body_2",
-                        title: "Body Paragraph 2: Counter-Analysis & Rebuttal",
-                        text: "Critics nonetheless caution that algorithmic dependency risks eroding attention spans and fostering social atomization. While this critique possesses empirical validity, such repercussions do not represent intrinsic structural flaws of technology itself, but rather symptomatic manifestations of inadequate regulatory oversight and digital literacy. When paired with deliberate institutional guardrails, these externalities can be effectively mitigated.",
-                        highlight_type: "body",
-                        examiner_notes: "Sophisticated concession ('While this critique possesses empirical validity...') followed by decisive rebuttal."
-                    },
-                    {
-                        section_key: "conclusion",
-                        title: "Conclusion & Synthesis",
-                        text: "In conclusion, although the proliferation of digital systems necessitates prudent psychosocial safeguards, its unparalleled utility in optimizing human productivity and educational parity cements its indispensability. Societies must therefore focus on judicious regulation rather than futile resistance.",
-                        highlight_type: "conclusion",
-                        examiner_notes: "Definitive restatement of thesis without introducing extraneous argumentation."
-                    }
-                ],
-                why_scores_band_9: [
-                    {
-                        feature: "Cleft Sentence & Emphatic Framing",
-                        example: "The preeminent virtue of technological proliferation lies in its profound capacity...",
-                        explanation: "Establishes immediate academic authority and topical emphasis without colloquial padding."
-                    },
-                    {
-                        feature: "Subordinate Concession Structure",
-                        example: "While this critique possesses empirical validity, such repercussions do not represent...",
-                        explanation: "Demonstrates full control of complex grammatical structures required for Band 9 Grammatical Range."
-                    },
-                    {
-                        feature: "Dense Academic Nominalization",
-                        example: "symptomatic manifestations of inadequate regulatory oversight and digital literacy",
-                        explanation: "Elevates Lexical Resource by condensing complex conceptual clauses into sophisticated noun phrases."
-                    }
-                ],
-                key_collocations: [
-                    "democratize information",
-                    "precipitated intense contention",
-                    "disadvantaged socioeconomic strata",
-                    "empirical validity",
-                    "judicious regulation",
-                    "unprecedented global scale"
-                ],
-                full_text: "",
-                word_count: 286
-            };
-            fallback.full_text = fallback.sections.map(s => s.text).join("\n\n");
-            setModelResult(fallback);
-            toast.success("Band 9.0 benchmark synthesized.");
+        } catch (err: any) {
+            console.error("Backend model generator call failed:", err);
+            toast.error(err?.message || "Model answer AI service unavailable. Please retry.");
         } finally {
             setIsGenerating(false);
         }
@@ -500,29 +355,34 @@ export const AIRewriterView: React.FC<AIRewriterViewProps> = ({ userEmail, onNav
             try {
                 const { data: { session } } = await supabase.auth.getSession();
                 const token = session?.access_token;
-                const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-                const res = await fetch(`${API_BASE}/api/ielts/writing/ocr-transcribe`, {
+                const wsTag = getActiveWorkspaceTag();
+                const res = await fetch(`${API_BASE_URL}/api/ielts/writing/ocr-transcribe`, {
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
+                        ...getWorkspaceHeaders(),
                         ...(token ? { "Authorization": `Bearer ${token}` } : {})
                     },
-                    body: JSON.stringify({ image_base64: b64, task_type: taskType })
+                    body: JSON.stringify({
+                        image_base64: b64,
+                        task_type: taskType,
+                        org_id: wsTag.org_id,
+                        workspace_scope: wsTag.workspace_scope,
+                    })
                 });
 
-                if (res.ok) {
-                    const data = await res.json();
-                    setInputText(data.transcribed_text);
-                    toast.dismiss();
-                    toast.success(`OCR Complete: Transcribed ${data.detected_word_count} words.`);
-                } else {
-                    throw new Error("OCR service returned non-200");
+                if (!res.ok) {
+                    const parsed = await parseApiError(res, 'OCR transcription failed');
+                    throw new Error(parsed.message);
                 }
-            } catch (err) {
+
+                const data = await res.json();
+                setInputText(data.transcribed_text);
                 toast.dismiss();
-                // Client-side fallback text if backend OCR is unavailable
-                setInputText(SAMPLE_ESSAYS[taskType].text);
-                toast.info("Transcribed script loaded from image sample.");
+                toast.success(`OCR Complete: Transcribed ${data.detected_word_count} words.`);
+            } catch (err: any) {
+                toast.dismiss();
+                toast.error(err?.message || "OCR transcription failed. Please ensure you are signed in and try again.");
             } finally {
                 setIsScanningOCR(false);
             }

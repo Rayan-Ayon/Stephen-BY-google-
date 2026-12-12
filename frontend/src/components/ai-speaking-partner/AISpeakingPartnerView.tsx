@@ -1,22 +1,34 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '@/authContext';
+import { supabase } from '@/lib/supabaseClient';
 import { uploadSpeakingSession } from '@/lib/telemetryEgress';
 import { PhoneOff } from 'lucide-react';
 import {
     SpeakingPartnerSessionRecord,
+    deduplicateSpeakingSessions,
+    fetchMergedSpeakingSessions,
+    formatLocalSessionTimestamp,
+    formatReadableDuration,
+    generateSpeakingSessionId,
     getSavedSpeakingSessions,
     saveSpeakingSession,
     updateSpeakingSessionEvaluation,
 } from '../../lib/speakingSessionStorage';
 
-const API_BASE = (import.meta as any).env?.VITE_API_URL || (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_API_URL) || 'http://localhost:8000';
-const WS_BASE = API_BASE.replace(/^http/, 'ws');
+import { API_BASE_URL as API_BASE, WS_BASE_URL as WS_BASE, parseApiError } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceHeaders } from '@/workspaceContext';
+import { startPcmAudioCapture, type PcmCaptureHandle } from '@/src/utils/pcmAudioCapture';
+import {
+    getStudentVerifiedFeedback,
+    type StudentVerifiedFeedbackItem,
+} from '@/services/orgService';
 
 // ── Types ──
 
 type VoiceMode = 'realistic' | 'normal';
 type Language = 'bn' | 'hi' | 'ur' | 'en';
 type CallState = 'idle' | 'connecting' | 'recording' | 'processing';
+type WsConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 type EvalState = 'idle' | 'loading' | 'complete';
 type ConversationTurnState = 'AI_SPEAKING' | 'USER_READY' | 'USER_RECORDING' | 'AI_THINKING';
 
@@ -393,7 +405,8 @@ const sanitizeAiText = (raw: string): string => {
         .trim();
 };
 
-const SILENCE_TIMEOUT_MS = 2000; // Allow 2.0 seconds of thinking pause before finalizing candidate speech
+const SILENCE_AUTO_SEND_MS = 5000; // 5 seconds of continuous silence after speaking auto-sends turn
+const SPEECH_RMS_THRESHOLD = 0.015; // Normalized 16-bit PCM RMS threshold for active speech detection
 
 export const PERSONA_KEY_MAP: Record<string, string> = {
     'Mohona': 'mohona',
@@ -846,6 +859,11 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     const [isAnalyzing, setIsAnalyzing] = useState(false);
     const [callState, setCallState] = useState<CallState>('idle');
     const [turnState, setTurnState] = useState<ConversationTurnState>('AI_SPEAKING');
+    const turnStateRef = useRef<ConversationTurnState>('AI_SPEAKING');
+    const updateTurnState = useCallback((next: ConversationTurnState) => {
+        turnStateRef.current = next;
+        setTurnState(next);
+    }, []);
     const [transcript, setTranscript] = useState<ChatMessage[]>([]);
     const [userDraftText, setUserDraftText] = useState<string>('');
     const userDraftRef = useRef<string>('');
@@ -856,16 +874,27 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     const [streamingMessageId, setStreamingMessageId] = useState<number | null>(null);
     const [speakerMuted, setSpeakerMuted] = useState(false);
     const [wsError, setWsError] = useState<string | null>(null);
+    const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
+    const [wsReconnectAttempt, setWsReconnectAttempt] = useState(0);
     const nextMsgId = useRef(1);
     const transcriptEndRef = useRef<HTMLDivElement>(null);
 
     // WebSocket + Audio pipeline refs
     const wsRef = useRef<WebSocket | null>(null);
+    const wsConnectTimeoutRef = useRef<number | null>(null);
+    const wsReconnectTimerRef = useRef<number | null>(null);
+    const wsReconnectAttemptsRef = useRef(0);
+    const intentionalCloseRef = useRef(false);
+    const sessionActiveRef = useRef(sessionActive);
+    sessionActiveRef.current = sessionActive;
+    const callEndedRef = useRef(callEnded);
+    callEndedRef.current = callEnded;
     const audioCtxRef = useRef<AudioContext | null>(null);
     const micStreamRef = useRef<MediaStream | null>(null);
     const workletNodeRef = useRef<AudioWorkletNode | null>(null);
     const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
     const micCompressorRef = useRef<DynamicsCompressorNode | null>(null);
+    const pcmCaptureRef = useRef<PcmCaptureHandle | null>(null);
     const isMicActiveRef = useRef(false);
     const isSpeakingMicRef = useRef(false);
     // Playback queue for 24kHz PCM audio from Gemini
@@ -877,6 +906,27 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     const userSilenceTimerRef = useRef<NodeJS.Timeout | null>(null);
     const isPlayingAudioRef = useRef(false);
     const playbackCtxRef = useRef<AudioContext | null>(null);
+    // Single-UUID session lifecycle & double-save prevention
+    const sessionUuidRef = useRef<string | null>(null);
+    const sessionStartedAtRef = useRef<string | null>(null);
+    const sessionEndedAtRef = useRef<string | null>(null);
+    const hasSavedSessionRef = useRef<boolean>(false);
+    const transcriptRef = useRef<ChatMessage[]>(transcript);
+    transcriptRef.current = transcript;
+    const sessionElapsedRef = useRef<number>(sessionElapsed);
+    sessionElapsedRef.current = sessionElapsed;
+    // 5-second post-speech silence auto-send tracking
+    const hasSpokenInTurnRef = useRef<boolean>(false);
+    const silenceCountdownIntervalRef = useRef<number | null>(null);
+    const silenceDeadlineRef = useRef<number | null>(null);
+    const [silenceCountdownSec, setSilenceCountdownSec] = useState<number | null>(null);
+    const clearAutoSendTimersRef = useRef<() => void>(() => {});
+    const handleStartSpeakingRef = useRef<() => void>(() => {});
+    const handleFinishAnswerRef = useRef<() => void>(() => {});
+    // Optional non-blocking browser SpeechRecognition fallback for turn-based audio bridge
+    const speechRecRef = useRef<any>(null);
+    const speechInterimRef = useRef<string>('');
+    const speechSentIndexRef = useRef<number>(0);
     // Accumulate live transcript turns for post-call eval
     const liveTranscriptTurnsRef = useRef<{ role: string; text: string }[]>([]);
 
@@ -889,14 +939,31 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     });
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [sessionPlayback, setSessionPlayback] = useState<SpeakingPartnerSessionRecord | null>(null);
+    const [verifiedSpeakingFeedback, setVerifiedSpeakingFeedback] = useState<StudentVerifiedFeedbackItem[]>([]);
 
-    // Cross-tab and event synchronization for saved sessions
+    useEffect(() => {
+        if (!userId) {
+            setVerifiedSpeakingFeedback([]);
+            return;
+        }
+        getStudentVerifiedFeedback()
+            .then((res) => {
+                const items = (res?.feedback || []).filter((f) => f.module === 'speaking');
+                setVerifiedSpeakingFeedback(items);
+            })
+            .catch(() => {});
+    }, [userId, sessionPlayback?.id]);
+
+    // Cross-tab, event, and Supabase synchronization for saved sessions
     useEffect(() => {
         const syncSessions = () => {
             const saved = getSavedSpeakingSessions(userId);
             setRecordings(saved);
         };
         syncSessions();
+        fetchMergedSpeakingSessions(userId).then((merged) => {
+            setRecordings(merged);
+        }).catch(() => undefined);
         window.addEventListener('speaking_partner_sessions_updated', syncSessions);
         return () => window.removeEventListener('speaking_partner_sessions_updated', syncSessions);
     }, [userId]);
@@ -934,6 +1001,15 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     // ── Cleanup WS + audio on unmount ──────────────────────────────────
     useEffect(() => {
         return () => {
+            intentionalCloseRef.current = true;
+            if (wsConnectTimeoutRef.current) {
+                window.clearTimeout(wsConnectTimeoutRef.current);
+                wsConnectTimeoutRef.current = null;
+            }
+            if (wsReconnectTimerRef.current) {
+                window.clearTimeout(wsReconnectTimerRef.current);
+                wsReconnectTimerRef.current = null;
+            }
             _teardownAudioPipeline();
             if (wsRef.current) {
                 try {
@@ -1050,16 +1126,38 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     }, [commitUserTurn]);
 
     // ── Bulletproof Audio Teardown ──────────────────────────────────────
-    const _teardownAudioPipeline = () => {
-        // 1. Gate the mic flag
-        isMicActiveRef.current = false;
-        isSpeakingMicRef.current = false;
+    const clearAutoSendTimers = useCallback(() => {
         if (userSilenceTimerRef.current) {
             clearTimeout(userSilenceTimerRef.current);
             userSilenceTimerRef.current = null;
         }
+        if (silenceCountdownIntervalRef.current !== null) {
+            window.clearInterval(silenceCountdownIntervalRef.current);
+            silenceCountdownIntervalRef.current = null;
+        }
+        silenceDeadlineRef.current = null;
+        setSilenceCountdownSec(null);
+    }, []);
+    clearAutoSendTimersRef.current = clearAutoSendTimers;
 
-        // 2. Disconnect and port-close worklet node
+    const _teardownAudioPipeline = () => {
+        // 1. Gate the mic flag
+        isMicActiveRef.current = false;
+        isSpeakingMicRef.current = false;
+        hasSpokenInTurnRef.current = false;
+        clearAutoSendTimersRef.current();
+
+        // 2. Clean up shared Blob AudioWorklet / ScriptProcessor capture handle
+        if (pcmCaptureRef.current) {
+            try {
+                pcmCaptureRef.current.cleanup({ closeContext: true });
+            } catch (e) {
+                console.warn('[MIC TEARDOWN] Capture handle cleanup error:', e);
+            }
+            pcmCaptureRef.current = null;
+        }
+
+        // Legacy ref guards (in case any stale ref exists)
         if (workletNodeRef.current) {
             try {
                 workletNodeRef.current.port.onmessage = null;
@@ -1069,41 +1167,10 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             }
             workletNodeRef.current = null;
         }
-
-        // 3. Disconnect source node
-        if (micSourceRef.current) {
-            try {
-                micSourceRef.current.disconnect();
-            } catch (e) {
-                console.warn('[MIC TEARDOWN] Mic source disconnect error:', e);
-            }
-            micSourceRef.current = null;
-        }
-
-        // 3.5 Disconnect mic compressor
-        if (micCompressorRef.current) {
-            try {
-                micCompressorRef.current.disconnect();
-            } catch (e) {
-                console.warn('[MIC TEARDOWN] Compressor disconnect error:', e);
-            }
-            micCompressorRef.current = null;
-        }
-
-        // 4. Stop all hardware tracks (Turns off browser recording dot!)
-        if (micStreamRef.current) {
-            micStreamRef.current.getTracks().forEach((track) => {
-                track.stop();
-                console.log('[MIC TEARDOWN] Stopped hardware audio track:', track.label);
-            });
-            micStreamRef.current = null;
-        }
-
-        // 5. Close the mic AudioContext
-        if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-            audioCtxRef.current.close().catch(console.error);
-            audioCtxRef.current = null;
-        }
+        micSourceRef.current = null;
+        micCompressorRef.current = null;
+        micStreamRef.current = null;
+        audioCtxRef.current = null;
 
         // 6. Close playback context and clear audio state
         if (playbackCtxRef.current && playbackCtxRef.current.state !== 'closed') {
@@ -1121,7 +1188,114 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         aiTurnOpenRef.current = false;
         isPlayingAudioRef.current = false;
         setIsPartnerSpeaking(false);
+        if (speechRecRef.current) {
+            try {
+                speechRecRef.current.onresult = null;
+                speechRecRef.current.onerror = null;
+                speechRecRef.current.onend = null;
+                speechRecRef.current.stop();
+            } catch {
+                // ignore
+            }
+            speechRecRef.current = null;
+        }
+        speechInterimRef.current = '';
+        speechSentIndexRef.current = 0;
     };
+
+    const _stopBrowserSpeechCapture = useCallback((flushToWs: boolean) => {
+        const trailing = speechInterimRef.current.trim();
+        speechInterimRef.current = '';
+        if (flushToWs && trailing && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            try {
+                wsRef.current.send(JSON.stringify({
+                    type: 'user_speech_transcript',
+                    text: trailing,
+                    is_final: true,
+                }));
+            } catch {
+                // ignore
+            }
+        }
+        if (speechRecRef.current) {
+            try {
+                speechRecRef.current.onresult = null;
+                speechRecRef.current.onerror = null;
+                speechRecRef.current.onend = null;
+                speechRecRef.current.stop();
+            } catch {
+                // ignore
+            }
+            speechRecRef.current = null;
+        }
+        speechSentIndexRef.current = 0;
+    }, []);
+
+    const _startBrowserSpeechCapture = useCallback(() => {
+        if (typeof window === 'undefined') return;
+        const w = window as unknown as {
+            SpeechRecognition?: new () => any;
+            webkitSpeechRecognition?: new () => any;
+        };
+        const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+        if (!SpeechRec) return;
+
+        _stopBrowserSpeechCapture(false);
+        try {
+            const rec = new SpeechRec();
+            rec.continuous = true;
+            rec.interimResults = true;
+            rec.lang = 'en-US';
+            speechSentIndexRef.current = 0;
+            speechInterimRef.current = '';
+
+            rec.onresult = (event: any) => {
+                if (!isMicActiveRef.current) return;
+                const results = event?.results;
+                if (!results) return;
+                let interimParts: string[] = [];
+                for (let i = Math.max(speechSentIndexRef.current, event.resultIndex || 0); i < results.length; i++) {
+                    const res = results[i];
+                    const text = String(res?.[0]?.transcript || '').trim();
+                    if (!text) continue;
+                    if (res.isFinal) {
+                        hasSpokenInTurnRef.current = true;
+                        clearAutoSendTimersRef.current();
+                        speechSentIndexRef.current = i + 1;
+                        speechInterimRef.current = '';
+                        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                            try {
+                                wsRef.current.send(JSON.stringify({
+                                    type: 'user_speech_transcript',
+                                    text,
+                                    is_final: true,
+                                }));
+                            } catch {
+                                // ignore
+                            }
+                        }
+                    } else {
+                        hasSpokenInTurnRef.current = true;
+                        clearAutoSendTimersRef.current();
+                        interimParts.push(text);
+                    }
+                }
+                if (interimParts.length > 0) {
+                    speechInterimRef.current = interimParts.join(' ');
+                }
+            };
+            rec.onerror = () => {
+                // Non-fatal: raw PCM audio still streams cleanly to backend
+            };
+            rec.onend = () => {
+                speechRecRef.current = null;
+            };
+            rec.start();
+            speechRecRef.current = rec;
+        } catch {
+            // Non-blocking fallback
+        }
+    }, [_stopBrowserSpeechCapture]);
 
     // ── Gapless sequential scheduling of 24kHz PCM chunks (zero overlap) ──
     const _enqueueAudioChunk = useCallback((data: ArrayBuffer) => {
@@ -1132,8 +1306,9 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         const ctx = playbackCtxRef.current;
         if (ctx.state === 'suspended' && !speakerMuted) ctx.resume().catch(() => undefined);
 
-        const pcm16 = new Int16Array(data.byteLength - (data.byteLength % 2) > 0 ? data.slice(0, data.byteLength - (data.byteLength % 2)) : data);
-        if (pcm16.length === 0) return;
+        const evenLen = data.byteLength - (data.byteLength % 2);
+        if (evenLen < 2) return;
+        const pcm16 = new Int16Array(data, 0, evenLen / 2);
         const float32 = new Float32Array(pcm16.length);
         for (let i = 0; i < pcm16.length; i++) {
             float32[i] = pcm16[i] / 32768.0;
@@ -1160,48 +1335,179 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         };
     }, [speakerMuted]);
 
+    const handleReconnectRef = useRef<() => void>(() => {});
+
     // ── Open WebSocket session ───────────────────────────────────────────
-    const _openWebSocket = useCallback((): Promise<WebSocket> => {
+    const _openWebSocket = useCallback(async (): Promise<WebSocket> => {
+        if (wsConnectTimeoutRef.current) {
+            window.clearTimeout(wsConnectTimeoutRef.current);
+            wsConnectTimeoutRef.current = null;
+        }
+        if (wsReconnectTimerRef.current) {
+            window.clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = null;
+        }
+
+        let token: string | undefined;
+        let activeUser = session?.user;
+        try {
+            const { data: { session: freshSession } } = await supabase.auth.getSession();
+            token = freshSession?.access_token;
+            activeUser = freshSession?.user ?? activeUser;
+        } catch (authErr) {
+            console.warn('[STEPHEN][WS] Failed to fetch Supabase session:', authErr);
+        }
+        if (!token) {
+            token = session?.access_token;
+        }
+        if (!token) {
+            const authMsg = 'Please sign in to connect to the live AI speaking partner.';
+            setWsError(authMsg);
+            setWsStatus('error');
+            throw new Error(authMsg);
+        }
+
+        if (wsRef.current) {
+            intentionalCloseRef.current = true;
+            try { wsRef.current.close(1000, 'Reconnecting'); } catch (_) {}
+            wsRef.current = null;
+        }
+        intentionalCloseRef.current = false;
+
         return new Promise<WebSocket>((resolve, reject) => {
-            const token = session?.access_token || 'dev';
             const part = 1; // IELTS Part 1 — can be wired to a selector later
             const personaKey = PERSONA_KEY_MAP[selectedPartner] || 'mohona';
             let candidateName =
-                (session?.user?.user_metadata as any)?.full_name ||
-                (session?.user?.user_metadata as any)?.name;
+                (activeUser?.user_metadata as any)?.full_name ||
+                (activeUser?.user_metadata as any)?.name;
             if (!candidateName || candidateName.toLowerCase().includes('logy')) {
                 candidateName = 'Farhan';
             }
             const localHour = new Date().getHours();
-            const wsUrl = `${WS_BASE}/api/ielts/ws/speaking-session?token=${encodeURIComponent(token)}&part=${part}&persona=${encodeURIComponent(personaKey)}&candidate_name=${encodeURIComponent(candidateName)}&local_hour=${localHour}`;
-            console.log('[STEPHEN][WS] Connecting to:', wsUrl, 'persona:', personaKey, 'candidate:', candidateName);
+            const wsTag = getActiveWorkspaceTag();
+            const wsUrl = `${WS_BASE}/api/ielts/ws/speaking-session?token=${encodeURIComponent(token)}&part=${part}&persona=${encodeURIComponent(personaKey)}&candidate_name=${encodeURIComponent(candidateName)}&local_hour=${localHour}&workspace_scope=${encodeURIComponent(wsTag.workspace_scope)}&org_id=${encodeURIComponent(wsTag.org_id || '')}`;
+            console.log('[STEPHEN][WS] Connecting to speaking session, persona:', personaKey, 'candidate:', candidateName);
 
+            setWsStatus(wsReconnectAttemptsRef.current > 0 ? 'reconnecting' : 'connecting');
             const ws = new WebSocket(wsUrl);
             ws.binaryType = 'arraybuffer';
+            wsRef.current = ws;
+
+            let settled = false;
+            let timedOut = false;
+
+            wsConnectTimeoutRef.current = window.setTimeout(() => {
+                if (wsRef.current === ws && ws.readyState === WebSocket.CONNECTING) {
+                    timedOut = true;
+                    settled = true;
+                    const timeoutMsg = 'Connection timed out while contacting the speaking server. Please check your connection and retry.';
+                    setWsError(timeoutMsg);
+                    setWsStatus('error');
+                    setCallState('idle');
+                    try { ws.close(4000, 'Connection timeout'); } catch (_) {}
+                    reject(new Error(timeoutMsg));
+                }
+            }, 12000);
 
             ws.onopen = () => {
+                if (wsConnectTimeoutRef.current) {
+                    window.clearTimeout(wsConnectTimeoutRef.current);
+                    wsConnectTimeoutRef.current = null;
+                }
+                if (wsRef.current !== ws) return;
+                settled = true;
+                wsReconnectAttemptsRef.current = 0;
+                setWsReconnectAttempt(0);
+                setWsStatus('connected');
                 console.log('[STEPHEN][WS] Connected successfully.');
-                wsRef.current = ws;
                 setWsError(null);
                 ws.send(JSON.stringify({ type: 'start' }));
                 resolve(ws);
             };
 
             ws.onerror = (err) => {
+                if (wsConnectTimeoutRef.current) {
+                    window.clearTimeout(wsConnectTimeoutRef.current);
+                    wsConnectTimeoutRef.current = null;
+                }
+                if (wsRef.current !== ws) return;
                 console.error('[STEPHEN][WS] Connection error:', err);
-                setWsError('Failed to establish realtime audio connection to server.');
-                reject(err);
+                if (!settled) {
+                    settled = true;
+                    setWsStatus('error');
+                    setWsError('Failed to establish realtime audio connection to server.');
+                    reject(err);
+                }
             };
 
             ws.onclose = (evt) => {
+                if (wsConnectTimeoutRef.current) {
+                    window.clearTimeout(wsConnectTimeoutRef.current);
+                    wsConnectTimeoutRef.current = null;
+                }
+                if (wsRef.current !== ws) return;
                 console.log('[STEPHEN][WS] Closed:', evt.code, evt.reason);
                 _teardownAudioPipeline();
                 wsRef.current = null;
-                if (evt.code !== 1000) {
-                    setWsError(`Realtime session closed unexpectedly (code ${evt.code}${evt.reason ? `: ${evt.reason}` : ''}). Check the backend logs, then tap to retry.`);
+
+                if (timedOut) {
+                    setCallState('idle');
+                    return;
                 }
+
+                if (intentionalCloseRef.current || evt.code === 1000) {
+                    setWsStatus('disconnected');
+                    setCallState('idle');
+                    setTurnState('AI_SPEAKING');
+                    return;
+                }
+
+                if (evt.code === 1008) {
+                    setWsStatus('error');
+                    setWsError('Authentication failed (code 1008). Please sign in again to continue.');
+                    setCallState('idle');
+                    setTurnState('AI_SPEAKING');
+                    if (!settled) {
+                        settled = true;
+                        reject(new Error('Authentication failed (WS 1008)'));
+                    }
+                    return;
+                }
+
+                if (evt.code === 1011) {
+                    setWsStatus('error');
+                    setWsError(evt.reason ? `Server error (code 1011): ${evt.reason}` : 'Speaking server encountered an error (code 1011). Please retry.');
+                    setCallState('idle');
+                    setTurnState('AI_SPEAKING');
+                    if (!settled) {
+                        settled = true;
+                        reject(new Error(evt.reason || 'Server error (WS 1011)'));
+                    }
+                    return;
+                }
+
+                if (settled && sessionActiveRef.current && !callEndedRef.current && wsReconnectAttemptsRef.current < 3) {
+                    const attempt = wsReconnectAttemptsRef.current + 1;
+                    const delay = Math.min(1000 * 2 ** wsReconnectAttemptsRef.current, 8000);
+                    wsReconnectAttemptsRef.current = attempt;
+                    setWsReconnectAttempt(attempt);
+                    setWsStatus('reconnecting');
+                    setWsError(`Connection lost (code ${evt.code}). Reconnecting (${attempt}/3)...`);
+                    setCallState('connecting');
+                    wsReconnectTimerRef.current = window.setTimeout(() => {
+                        handleReconnectRef.current();
+                    }, delay);
+                    return;
+                }
+
+                setWsStatus('error');
+                setWsError(`Realtime session closed unexpectedly (code ${evt.code}${evt.reason ? `: ${evt.reason}` : ''}). Click Retry to reconnect.`);
                 setCallState('idle');
                 setTurnState('AI_SPEAKING');
+                if (!settled) {
+                    settled = true;
+                    reject(new Error(`WebSocket closed (code ${evt.code})`));
+                }
             };
 
             ws.onmessage = (evt) => {
@@ -1227,16 +1533,8 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         // Buffer raw BPE tokens silently into active draft ref (NO live chat pop-in)
                         userDraftRef.current = appendBpeToken(userDraftRef.current, chunk);
                         userTurnOpenRef.current = true;
-
-                        // Fallback: Arm silence timer once if not already running via hardware amplitude
-                        // (Do NOT clear/reset on every late token so network packet lag never extends user turn delay)
-                        if (!userSilenceTimerRef.current) {
-                            userSilenceTimerRef.current = setTimeout(() => {
-                                isSpeakingMicRef.current = false;
-                                commitUserTurnRef.current();
-                                userSilenceTimerRef.current = null;
-                            }, SILENCE_TIMEOUT_MS);
-                        }
+                        hasSpokenInTurnRef.current = true;
+                        clearAutoSendTimersRef.current();
                         return;
                     }
 
@@ -1254,7 +1552,7 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         commitUserTurnRef.current();
                         userTurnOpenRef.current = false;
 
-                        setTurnState('AI_SPEAKING');
+                        updateTurnState('AI_SPEAKING');
                         setIsPartnerSpeaking(true);
                         const turns = liveTranscriptTurnsRef.current;
                         const lastTurn = turns[turns.length - 1];
@@ -1286,10 +1584,8 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
 
                     if (msg.type === 'turn_complete' || msg.type === 'user_turn_end') {
                         console.log('[STEPHEN][UI] Turn complete received. Unlocking user mic.');
-                        if (userSilenceTimerRef.current) {
-                            clearTimeout(userSilenceTimerRef.current);
-                            userSilenceTimerRef.current = null;
-                        }
+                        clearAutoSendTimersRef.current();
+                        hasSpokenInTurnRef.current = false;
                         isSpeakingMicRef.current = false;
                         commitUserTurnRef.current();
                         userTurnOpenRef.current = false;
@@ -1302,7 +1598,7 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         ));
                         setIsPartnerSpeaking(false);
                         isMicActiveRef.current = false;
-                        setTurnState('USER_READY');
+                        updateTurnState('USER_READY');
                         return;
                     }
 
@@ -1323,7 +1619,11 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         console.error('[STEPHEN][WS] Server error:', msg.error || msg.message);
                         setWsError(msg.error || msg.message || 'Connection error from server');
                         // Never leave the user stuck on "Mohona is thinking..."
-                        setTurnState(prev => (prev === 'AI_THINKING' ? 'USER_READY' : prev));
+                        setTurnState(prev => {
+                            const next = prev === 'AI_THINKING' ? 'USER_READY' : prev;
+                            turnStateRef.current = next;
+                            return next;
+                        });
                         setIsPartnerSpeaking(false);
                     }
                 } catch (e) {
@@ -1333,98 +1633,88 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         });
     }, [session, selectedPartner, userEmail, _enqueueAudioChunk]);
 
-    // ── Start microphone → AudioWorklet → WebSocket pipeline ───────────
+    // ── Start microphone → Blob AudioWorklet (with ScriptProcessor fallback) → WebSocket ──
     const _startMicPipeline = useCallback(async (ws?: WebSocket) => {
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    sampleRate: 16000,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true, // Allow natural microphone sensitivity boost
-                },
-            });
-            micStreamRef.current = stream;
-
-            const ctx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-            console.log('[STEPHEN][MIC] Context initialized. Sample rate:', ctx.sampleRate, 'Initial state:', ctx.state);
-            audioCtxRef.current = ctx;
-
-            // Browser Autoplay Policy: explicit resume required if suspended
-            if (ctx.state === 'suspended') {
-                console.log('[STEPHEN][MIC] AudioContext was suspended, calling resume()...');
-                await ctx.resume();
-                console.log('[STEPHEN][MIC] AudioContext resumed successfully. State:', ctx.state);
+            if (pcmCaptureRef.current) {
+                pcmCaptureRef.current.cleanup({ closeContext: true });
+                pcmCaptureRef.current = null;
             }
-
-            // Load the PCM processor worklet (resampling, clamping, Little-Endian Int16 PCM)
-            await ctx.audioWorklet.addModule('/worklets/pcm-processor.js');
-
-            const workletNode = new AudioWorkletNode(ctx, 'pcm-processor');
-            workletNodeRef.current = workletNode;
 
             // Gate mic initially so chunks are NOT sent while AI is giving its greeting / turn
             isMicActiveRef.current = false;
 
-            workletNode.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-                // Strict check: drop immediately if mic not armed
-                if (!isMicActiveRef.current) return;
-                const activeWs = wsRef.current || ws;
-                if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+            const capture = await startPcmAudioCapture({
+                enableCompressor: true,
+                onAudioChunk: (chunk: ArrayBuffer) => {
+                    // Strict check: drop immediately if mic not armed
+                    if (!isMicActiveRef.current) return;
+                    const activeWs = wsRef.current || ws;
+                    if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
 
-                const int16 = new Int16Array(e.data);
-                let maxAmp = 0;
-                for (let i = 0; i < int16.length; i++) {
-                    const abs = Math.abs(int16[i]);
-                    if (abs > maxAmp) maxAmp = abs;
-                }
-                console.log('[MIC DEBUG] Chunk size:', e.data?.byteLength, 'Peak Amplitude:', maxAmp, 'WS State:', activeWs.readyState, 'isMicActive:', isMicActiveRef.current);
-                activeWs.send(e.data);
-
-                // Voice Activity Detection & Hardware Amplitude Silence Tracking
-                const VAD_VOICE_THRESHOLD = 1500;
-                if (maxAmp > VAD_VOICE_THRESHOLD) {
-                    isSpeakingMicRef.current = true;
-                    userTurnOpenRef.current = true;
-                    if (userSilenceTimerRef.current) {
-                        clearTimeout(userSilenceTimerRef.current);
-                        userSilenceTimerRef.current = null;
+                    const evenLen = chunk.byteLength - (chunk.byteLength % 2);
+                    if (evenLen < 2) return;
+                    const sampleCount = evenLen / 2;
+                    const int16 = new Int16Array(chunk, 0, sampleCount);
+                    let sumSquares = 0;
+                    for (let i = 0; i < sampleCount; i++) {
+                        const norm = int16[i] / 32768.0;
+                        sumSquares += norm * norm;
                     }
-                } else if (isSpeakingMicRef.current && userTurnOpenRef.current) {
-                    // Amplitude dropped below threshold (candidate stopped speaking into microphone)
-                    // Trigger commit after 2.0s without waiting for trailing packet latency
-                    if (!userSilenceTimerRef.current) {
-                        userSilenceTimerRef.current = setTimeout(() => {
-                            isSpeakingMicRef.current = false;
-                            commitUserTurnRef.current();
-                            userSilenceTimerRef.current = null;
-                        }, SILENCE_TIMEOUT_MS);
+                    const rms = Math.sqrt(sumSquares / sampleCount);
+                    activeWs.send(chunk);
+
+                    // Real-time RMS Voice Activity Detection + 5-second post-speech auto-send
+                    if (rms > SPEECH_RMS_THRESHOLD) {
+                        hasSpokenInTurnRef.current = true;
+                        isSpeakingMicRef.current = true;
+                        userTurnOpenRef.current = true;
+                        if (userSilenceTimerRef.current || silenceCountdownIntervalRef.current !== null) {
+                            clearAutoSendTimersRef.current();
+                        }
+                    } else if (
+                        hasSpokenInTurnRef.current &&
+                        turnStateRef.current === 'USER_RECORDING' &&
+                        !callEndedRef.current
+                    ) {
+                        if (!userSilenceTimerRef.current) {
+                            const deadline = Date.now() + SILENCE_AUTO_SEND_MS;
+                            silenceDeadlineRef.current = deadline;
+                            setSilenceCountdownSec(Math.ceil(SILENCE_AUTO_SEND_MS / 1000));
+
+                            silenceCountdownIntervalRef.current = window.setInterval(() => {
+                                if (
+                                    !silenceDeadlineRef.current ||
+                                    turnStateRef.current !== 'USER_RECORDING' ||
+                                    callEndedRef.current
+                                ) {
+                                    return;
+                                }
+                                const remMs = Math.max(0, silenceDeadlineRef.current - Date.now());
+                                setSilenceCountdownSec(remMs > 0 ? Math.max(1, Math.ceil(remMs / 1000)) : 0);
+                            }, 200);
+
+                            userSilenceTimerRef.current = setTimeout(() => {
+                                if (
+                                    isMicActiveRef.current &&
+                                    turnStateRef.current === 'USER_RECORDING' &&
+                                    !callEndedRef.current
+                                ) {
+                                    console.log('[STEPHEN][VAD] 5s continuous silence reached — auto-sending turn.');
+                                    handleFinishAnswerRef.current();
+                                } else {
+                                    clearAutoSendTimersRef.current();
+                                }
+                            }, SILENCE_AUTO_SEND_MS);
+                        }
                     }
-                }
-            };
+                },
+            });
 
-            const source = ctx.createMediaStreamSource(stream);
-            micSourceRef.current = source;
-
-            // Soft limiter to prevent digital clipping (ceiling at -6 dBFS)
-            const compressor = ctx.createDynamicsCompressor();
-            compressor.threshold.setValueAtTime(-6, ctx.currentTime);
-            compressor.knee.setValueAtTime(12, ctx.currentTime);
-            compressor.ratio.setValueAtTime(12, ctx.currentTime);
-            compressor.attack.setValueAtTime(0.003, ctx.currentTime);
-            compressor.release.setValueAtTime(0.25, ctx.currentTime);
-            micCompressorRef.current = compressor;
-
-            source.connect(compressor);
-            compressor.connect(workletNode);
-
-            // AudioWorkletNode in Web Audio needs to connect to destination
-            // (via muted gain) so Chromium rendering thread doesn't starve or prune the node
-            const muteGain = ctx.createGain();
-            muteGain.gain.value = 0;
-            workletNode.connect(muteGain);
-            muteGain.connect(ctx.destination);
+            pcmCaptureRef.current = capture;
+            micStreamRef.current = capture.stream;
+            audioCtxRef.current = capture.audioContext;
+            console.log('[STEPHEN][MIC] Pipeline initialized via', capture.mode, 'sampleRate:', capture.audioContext.sampleRate);
 
             setCallState('idle');
         } catch (err: unknown) {
@@ -1436,8 +1726,6 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                 setWsError('Microphone permission denied by your browser. Please allow microphone access.');
             } else if (errorName === 'NotFoundError' || errorName === 'DevicesNotFoundError') {
                 setWsError('No audio input device detected. Please connect a microphone.');
-            } else if (err instanceof DOMException && errorMsg.includes('addModule')) {
-                setWsError('Failed to load PCM Audio Worklet module from /worklets/pcm-processor.js (404/Load Error).');
             } else {
                 setWsError(`Audio initialization failed: ${errorMsg}`);
             }
@@ -1450,6 +1738,13 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     // ── Call Handlers ───────────────────────────────────────────────────
     const handleStartSession = async () => {
         try {
+            const stableSessionUuid = generateSpeakingSessionId();
+            sessionUuidRef.current = stableSessionUuid;
+            sessionStartedAtRef.current = new Date().toISOString();
+            sessionEndedAtRef.current = null;
+            hasSavedSessionRef.current = false;
+            setActiveSessionId(stableSessionUuid);
+
             setSessionActive(true);
             setCallEnded(false);
             setIsAnalyzing(false);
@@ -1461,8 +1756,10 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             setUserDraftText('');
             userDraftRef.current = '';
             userTurnOpenRef.current = false;
+            hasSpokenInTurnRef.current = false;
+            clearAutoSendTimers();
             setWsError(null);
-            setTurnState('AI_SPEAKING');
+            updateTurnState('AI_SPEAKING');
             nextMsgId.current = 1;
             liveTranscriptTurnsRef.current = [];
             playbackQueueRef.current = [];
@@ -1476,42 +1773,76 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                 await playbackCtxRef.current.resume();
             }
 
+            wsReconnectAttemptsRef.current = 0;
+            setWsReconnectAttempt(0);
             setCallState('connecting');
             const ws = await _openWebSocket();
             // Immediately start mic pipeline using verified socket; mic stays gated until AI finishes turn
             await _startMicPipeline(ws);
             setCallState('idle');
-            setTurnState('AI_SPEAKING');
+            // Guard against overwriting USER_READY if the greeting completed while waiting for getUserMedia
+            if (turnStateRef.current !== 'USER_READY' && turnStateRef.current !== 'USER_RECORDING') {
+                updateTurnState('AI_SPEAKING');
+            }
         } catch (err) {
             console.error('[STEPHEN] Session initialization failed:', err);
             setCallState('idle');
-            setTurnState('AI_SPEAKING');
+            setWsStatus('error');
+            updateTurnState('AI_SPEAKING');
         }
     };
 
+    const handleReconnect = useCallback(async () => {
+        if (callEndedRef.current) return;
+        try {
+            setWsError(null);
+            setCallState('connecting');
+            updateTurnState('AI_SPEAKING');
+            if (playbackCtxRef.current && playbackCtxRef.current.state === 'suspended') {
+                await playbackCtxRef.current.resume();
+            }
+            const ws = await _openWebSocket();
+            await _startMicPipeline(ws);
+            setCallState('idle');
+            if (turnStateRef.current !== 'USER_READY' && turnStateRef.current !== 'USER_RECORDING') {
+                updateTurnState('AI_SPEAKING');
+            }
+        } catch (err) {
+            console.error('[STEPHEN] Reconnect failed:', err);
+            setCallState('idle');
+            setWsStatus('error');
+        }
+    }, [_openWebSocket, _startMicPipeline, updateTurnState]);
+
+    handleReconnectRef.current = handleReconnect;
+
     // ── Turn-Taking Handlers ─────────────────────────────────────────────
-    const handleStartSpeaking = async () => {
-        if (callEnded || !sessionActive) return;
+    const handleStartSpeaking = useCallback(async () => {
+        if (callEndedRef.current || !sessionActiveRef.current) return;
         if (audioCtxRef.current?.state === 'suspended') {
             await audioCtxRef.current.resume();
         }
+        hasSpokenInTurnRef.current = false;
+        isSpeakingMicRef.current = false;
+        clearAutoSendTimers();
         isMicActiveRef.current = true;
         setCallState('recording');
-        setTurnState('USER_RECORDING');
+        updateTurnState('USER_RECORDING');
+        _startBrowserSpeechCapture();
         console.log('[STEPHEN][TURN] Candidate recording armed.');
-    };
+    }, [clearAutoSendTimers, updateTurnState, _startBrowserSpeechCapture]);
 
-    const handleFinishAnswer = () => {
-        if (callEnded) return;
-        if (userSilenceTimerRef.current) {
-            clearTimeout(userSilenceTimerRef.current);
-            userSilenceTimerRef.current = null;
-        }
+    const handleFinishAnswer = useCallback(() => {
+        if (callEndedRef.current) return;
+        clearAutoSendTimers();
+        hasSpokenInTurnRef.current = false;
+        isSpeakingMicRef.current = false;
+        _stopBrowserSpeechCapture(true);
         commitUserTurn();
         userTurnOpenRef.current = false;
         isMicActiveRef.current = false;
         setCallState('idle');
-        setTurnState('AI_THINKING');
+        updateTurnState('AI_THINKING');
         console.log('[STEPHEN][TURN] Candidate answer finished. Disarming mic.');
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             console.log('[STEPHEN][WS] → DISPATCHED turn_complete to backend');
@@ -1519,7 +1850,42 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         } else {
             console.warn('[STEPHEN][WS] ⚠️ Cannot dispatch turn_complete: wsRef is not open! readyState:', wsRef.current?.readyState);
         }
-    };
+    }, [clearAutoSendTimers, _stopBrowserSpeechCapture, commitUserTurn, updateTurnState]);
+
+    handleStartSpeakingRef.current = handleStartSpeaking;
+    handleFinishAnswerRef.current = handleFinishAnswer;
+
+    // ── Spacebar Keyboard Shortcut during Live Call ──────────────────────
+    useEffect(() => {
+        if (!sessionActive || callEnded || showEndCallModal || drawerOpen || sessionPlayback) {
+            return;
+        }
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.code !== 'Space' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) {
+                return;
+            }
+            const target = (e.target as HTMLElement | null) || (document.activeElement as HTMLElement | null);
+            const tag = target?.tagName?.toUpperCase() || '';
+            if (
+                tag === 'INPUT' ||
+                tag === 'TEXTAREA' ||
+                tag === 'SELECT' ||
+                tag === 'OPTION' ||
+                target?.isContentEditable ||
+                Boolean(target?.closest?.('[contenteditable="true"]'))
+            ) {
+                return;
+            }
+            e.preventDefault();
+            if (turnStateRef.current === 'USER_READY') {
+                handleStartSpeakingRef.current();
+            } else if (turnStateRef.current === 'USER_RECORDING') {
+                handleFinishAnswerRef.current();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [sessionActive, callEnded, showEndCallModal, drawerOpen, sessionPlayback]);
 
     const handleTapToSpeak = async () => {
         if (!sessionActive) {
@@ -1534,11 +1900,94 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         }
     };
 
-    const handleDisconnect = () => {
-        if (userSilenceTimerRef.current) {
-            clearTimeout(userSilenceTimerRef.current);
-            userSilenceTimerRef.current = null;
+    /**
+     * Persist the active call exactly once under its single session UUID,
+     * updating in place if already finalized (never creating duplicate entries).
+     */
+    const persistActiveSessionOnce = useCallback((syncToCloud: boolean = true): {
+        sid: string;
+        durationSecs: number;
+        finalMessages: ChatMessage[];
+    } | null => {
+        const currentMessages = transcriptRef.current;
+        if (currentMessages.length === 0) return null;
+
+        const sid = sessionUuidRef.current || activeSessionId || generateSpeakingSessionId();
+        sessionUuidRef.current = sid;
+        setActiveSessionId(sid);
+
+        const durationSecs = sessionElapsedRef.current;
+        const endedIso = sessionEndedAtRef.current || new Date().toISOString();
+        sessionEndedAtRef.current = endedIso;
+        const startedIso = sessionStartedAtRef.current || new Date(Date.now() - durationSecs * 1000).toISOString();
+        sessionStartedAtRef.current = startedIso;
+
+        const existingSaved = getSavedSpeakingSessions(userId).find(r => r.id === sid);
+        const alreadySaved = hasSavedSessionRef.current || Boolean(existingSaved);
+
+        const personaKey = PERSONA_KEY_MAP[activePartner.name] || 'mohona';
+        const rec: SpeakingPartnerSessionRecord = {
+            id: sid,
+            persona: {
+                id: personaKey,
+                name: activePartner.name,
+                avatar: activePartner.initials,
+                color: activePartner.color,
+                voice: activePartner.name,
+            },
+            partnerName: activePartner.name,
+            partnerInitials: activePartner.initials,
+            partnerColor: activePartner.color,
+            date: formatLocalSessionTimestamp(endedIso),
+            duration: formatReadableDuration(durationSecs),
+            elapsed: durationSecs,
+            startedAt: startedIso,
+            endedAt: endedIso,
+            dateFormatted: formatLocalSessionTimestamp(endedIso),
+            durationFormatted: formatReadableDuration(durationSecs),
+            durationSeconds: durationSecs,
+            messages: [...currentMessages],
+            evaluation: existingSaved?.evaluation ?? null,
+            audioUrl: existingSaved?.audioUrl ?? null,
+        };
+
+        hasSavedSessionRef.current = true;
+        saveSpeakingSession(rec, userId);
+        setRecordings(prev => deduplicateSpeakingSessions([rec, ...prev]));
+
+        if (syncToCloud && !alreadySaved) {
+            uploadSpeakingSession({
+                user_id: session?.user?.id,
+                session_id: sid,
+                persona: rec.persona,
+                started_at: startedIso,
+                ended_at: endedIso,
+                messages: currentMessages.map(m => ({ id: m.id, sender: m.sender, text: m.text, timestamp: m.timestamp })),
+                transcript: currentMessages.map(m => ({ sender: m.sender, text: m.text })),
+                duration_seconds: durationSecs,
+                full_evaluation: existingSaved?.evaluation ?? null,
+                band_score: existingSaved?.evaluation?.overallBand ?? null,
+                studentName: session?.user?.user_metadata?.full_name || userEmail?.split('@')[0] || 'Speaking Candidate',
+                userId: session?.user?.id,
+            }).catch(e => console.warn('[TELEMETRY] Speaking session sync warning:', e));
         }
+
+        return { sid, durationSecs, finalMessages: currentMessages };
+    }, [activeSessionId, activePartner, session, userEmail, userId]);
+
+    const handleDisconnect = () => {
+        intentionalCloseRef.current = true;
+        if (wsConnectTimeoutRef.current) {
+            window.clearTimeout(wsConnectTimeoutRef.current);
+            wsConnectTimeoutRef.current = null;
+        }
+        if (wsReconnectTimerRef.current) {
+            window.clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = null;
+        }
+        wsReconnectAttemptsRef.current = 0;
+        setWsReconnectAttempt(0);
+        clearAutoSendTimers();
         commitUserTurn();
         // Close WS gracefully
         if (wsRef.current) {
@@ -1547,48 +1996,17 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             } catch (_) {}
             wsRef.current = null;
         }
+        setWsStatus('disconnected');
         _teardownAudioPipeline();
 
-        if (transcript.length > 0) {
-            const newSessionId = `sp_sess_${Date.now()}`;
-            const personaKey = PERSONA_KEY_MAP[activePartner.name] || 'mohona';
-            const rec: SpeakingPartnerSessionRecord = {
-                id: newSessionId,
-                persona: {
-                    id: personaKey,
-                    name: activePartner.name,
-                    avatar: activePartner.initials,
-                    color: activePartner.color,
-                    voice: activePartner.name,
-                },
-                partnerName: activePartner.name,
-                partnerInitials: activePartner.initials,
-                partnerColor: activePartner.color,
-                date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                duration: formatSessionTime(sessionElapsed),
-                elapsed: sessionElapsed,
-                startedAt: new Date(Date.now() - sessionElapsed * 1000).toISOString(),
-                endedAt: new Date().toISOString(),
-                dateFormatted: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                durationFormatted: formatSessionTime(sessionElapsed),
-                durationSeconds: sessionElapsed,
-                messages: [...transcript],
-                evaluation: null,
-                audioUrl: null,
-            };
-            setActiveSessionId(newSessionId);
-            saveSpeakingSession(rec, userId);
-            setRecordings(prev => [rec, ...prev.filter(r => r.id !== newSessionId)]);
-
-            uploadSpeakingSession({
-                user_id: session?.user?.id,
-                session_id: rec.id,
-                transcript: transcript.map(m => ({ sender: m.sender, text: m.text })),
-                duration_seconds: sessionElapsed,
-                studentName: session?.user?.user_metadata?.full_name || userEmail?.split('@')[0] || 'Speaking Candidate',
-                userId: session?.user?.id
-            }).catch(e => console.warn('[TELEMETRY] Disconnect session upload error:', e));
+        if (!hasSavedSessionRef.current) {
+            persistActiveSessionOnce(true);
         }
+
+        sessionUuidRef.current = null;
+        sessionStartedAtRef.current = null;
+        sessionEndedAtRef.current = null;
+        hasSavedSessionRef.current = false;
         setSessionActive(false);
         setCallEnded(false);
         setIsAnalyzing(false);
@@ -1606,48 +2024,29 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
     };
 
     const handleEndCall = () => {
-        if (userSilenceTimerRef.current) {
-            clearTimeout(userSilenceTimerRef.current);
-            userSilenceTimerRef.current = null;
+        intentionalCloseRef.current = true;
+        if (wsConnectTimeoutRef.current) {
+            window.clearTimeout(wsConnectTimeoutRef.current);
+            wsConnectTimeoutRef.current = null;
         }
+        if (wsReconnectTimerRef.current) {
+            window.clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = null;
+        }
+        wsReconnectAttemptsRef.current = 0;
+        setWsReconnectAttempt(0);
+        clearAutoSendTimers();
         commitUserTurn();
         if (wsRef.current) {
             try { wsRef.current.close(1000, 'User ended call'); } catch (_) {}
             wsRef.current = null;
         }
+        setWsStatus('disconnected');
         _teardownAudioPipeline();
 
-        if (transcript.length > 0) {
-            const newSessionId = `sp_sess_${Date.now()}`;
-            setActiveSessionId(newSessionId);
-            const personaKey = PERSONA_KEY_MAP[activePartner.name] || 'mohona';
-            const rec: SpeakingPartnerSessionRecord = {
-                id: newSessionId,
-                persona: {
-                    id: personaKey,
-                    name: activePartner.name,
-                    avatar: activePartner.initials,
-                    color: activePartner.color,
-                    voice: activePartner.name,
-                },
-                partnerName: activePartner.name,
-                partnerInitials: activePartner.initials,
-                partnerColor: activePartner.color,
-                date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                duration: formatSessionTime(sessionElapsed),
-                elapsed: sessionElapsed,
-                startedAt: new Date(Date.now() - sessionElapsed * 1000).toISOString(),
-                endedAt: new Date().toISOString(),
-                dateFormatted: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                durationFormatted: formatSessionTime(sessionElapsed),
-                durationSeconds: sessionElapsed,
-                messages: [...transcript],
-                evaluation: null,
-                audioUrl: null,
-            };
-            saveSpeakingSession(rec, userId);
-            setRecordings(prev => [rec, ...prev.filter(r => r.id !== newSessionId)]);
-        }
+        const persisted = persistActiveSessionOnce(false);
+        const sid = persisted?.sid || sessionUuidRef.current || activeSessionId || undefined;
+        const durationSecs = persisted?.durationSecs ?? sessionElapsedRef.current;
 
         setCallEnded(true);
         setCallState('idle');
@@ -1662,31 +2061,101 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         setIsAnalyzing(true);
         const turns = liveTranscriptTurnsRef.current.length > 0
             ? liveTranscriptTurnsRef.current
-            : transcript.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+            : transcriptRef.current.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
         setTimeout(() => {
             setIsAnalyzing(false);
-            _runEvaluation(turns);
+            _runEvaluation(turns, sid, durationSecs);
         }, 1000);
     };
 
     // ── Real post-call evaluation via FastAPI with instant rubric fallback ───
-    const _runEvaluation = useCallback(async (turns: { role: string; text: string }[]) => {
+    const _runEvaluation = useCallback(async (
+        turns: { role: string; text: string }[],
+        explicitSessionId?: string,
+        explicitDurationSecs?: number
+    ) => {
         setEvalState('loading');
         setEvalError(null);
         const validTurns = turns && turns.length > 0
             ? turns
-            : transcript.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+            : transcriptRef.current.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+        const targetSessionId = explicitSessionId || sessionPlayback?.id || sessionUuidRef.current || activeSessionId || undefined;
+        const effectiveDuration = explicitDurationSecs !== undefined
+            ? explicitDurationSecs
+            : sessionPlayback
+                ? (sessionPlayback.durationSeconds ?? sessionPlayback.elapsed ?? 0)
+                : sessionElapsedRef.current;
+
+        const persistEvalToSession = (evalObj: Evaluation) => {
+            if (!targetSessionId) return;
+            updateSpeakingSessionEvaluation(targetSessionId, evalObj, userId);
+            setRecordings(prev => prev.map(r => r.id === targetSessionId ? { ...r, evaluation: evalObj } : r));
+            setSessionPlayback(prev => (prev && prev.id === targetSessionId) ? { ...prev, evaluation: evalObj } : prev);
+
+            const matchedRec = recordings.find(r => r.id === targetSessionId) || sessionPlayback;
+            const fullTranscriptStr = validTurns
+                .map(t => `${t.role === 'gemini' ? 'Examiner' : 'Candidate'}: ${t.text}`)
+                .join('\n');
+
+            try {
+                uploadSpeakingSession({
+                    user_id: session?.user?.id,
+                    session_id: targetSessionId,
+                    persona: matchedRec?.persona || {
+                        id: PERSONA_KEY_MAP[activePartner.name] || 'mohona',
+                        name: activePartner.name,
+                        avatar: activePartner.initials,
+                        color: activePartner.color,
+                        voice: activePartner.name,
+                    },
+                    started_at: matchedRec?.startedAt || sessionStartedAtRef.current || undefined,
+                    ended_at: matchedRec?.endedAt || sessionEndedAtRef.current || new Date().toISOString(),
+                    messages: matchedRec?.messages || transcriptRef.current.map(m => ({ id: m.id, sender: m.sender, text: m.text, timestamp: m.timestamp })),
+                    transcript: fullTranscriptStr,
+                    full_evaluation: evalObj,
+                    band_score: evalObj.overallBand,
+                    overallBand: evalObj.overallBand,
+                    sub_scores: {
+                        fluency: evalObj.fluency,
+                        pronunciation: evalObj.pronunciation,
+                        lexical: evalObj.lexical,
+                        grammar: evalObj.grammar,
+                    },
+                    fluencyScore: evalObj.fluency,
+                    pronunciationScore: evalObj.pronunciation,
+                    lexicalScore: evalObj.lexical,
+                    grammarScore: evalObj.grammar,
+                    duration_seconds: effectiveDuration,
+                    studentName: session?.user?.user_metadata?.full_name || userEmail?.split('@')[0] || 'Speaking Candidate',
+                    userId: session?.user?.id,
+                }).catch((e) => console.warn('[Telemetry] Speaking session upload error:', e));
+            } catch {
+                // non-blocking
+            }
+        };
 
         try {
             const fullTranscript = validTurns
                 .map(t => `${t.role === 'gemini' ? 'Examiner' : 'Candidate'}: ${t.text}`)
                 .join('\n');
 
-            const token = session?.access_token ?? '';
+            let token = '';
+            try {
+                const { data: { session: freshSession } } = await supabase.auth.getSession();
+                token = freshSession?.access_token ?? '';
+            } catch (_) {}
+            if (!token) {
+                token = session?.access_token ?? '';
+            }
+            if (!token) {
+                throw new Error('Authentication required. Please sign in to evaluate your speaking session.');
+            }
+            const wsTag = getActiveWorkspaceTag();
             const resp = await fetch(`${API_BASE}/api/ielts/evaluate-speaking`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    ...getWorkspaceHeaders(),
                     ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
                 body: JSON.stringify({
@@ -1694,19 +2163,16 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                     part: 1,
                     topic: 'General speaking practice',
                     messages: validTurns.map(t => ({ role: t.role, content: t.text })),
-                    duration: sessionElapsed,
+                    duration: effectiveDuration,
                     persona: selectedPartner,
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                 }),
             });
 
             if (!resp.ok) {
-                const errText = await resp.text();
-                let detailMsg = errText;
-                try {
-                    const parsed = JSON.parse(errText);
-                    if (parsed.detail) detailMsg = parsed.detail;
-                } catch (_) {}
-                throw new Error(detailMsg);
+                const parsed = await parseApiError(resp, 'Evaluation failed');
+                throw new Error(parsed.message);
             }
 
             const data = await resp.json();
@@ -1768,7 +2234,7 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             const lr = data.lr_score ?? data.lexical_score ?? data.lexical?.score ?? 6.0;
             const gra = data.gra_score ?? data.grammar_score ?? data.grammar?.score ?? 6.0;
             const pr = data.pr_score ?? data.pronunciation_score ?? data.pronunciation?.score ?? 6.0;
-            const calculatedBand = calculateOverallBand(fc, lr, gra, pr, sessionElapsed);
+            const calculatedBand = calculateOverallBand(fc, lr, gra, pr, effectiveDuration);
 
             const mapped: Evaluation = {
                 overallBand: calculatedBand > 0 ? calculatedBand : (data.overallBand ?? 0),
@@ -1796,60 +2262,17 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             setEvaluation(mapped);
             setEvalState('complete');
             setEvalError(null);
-
-            // Persist evaluation back to LocalStorage and update in-memory recordings
-            const targetSessionId = activeSessionId || sessionPlayback?.id;
-            if (targetSessionId) {
-                updateSpeakingSessionEvaluation(targetSessionId, mapped, userId);
-                setRecordings(prev => prev.map(r => r.id === targetSessionId ? { ...r, evaluation: mapped } : r));
-                if (sessionPlayback && sessionPlayback.id === targetSessionId) {
-                    setSessionPlayback(prev => prev ? { ...prev, evaluation: mapped } : null);
-                }
-            }
-
-            // Asynchronously record speaking session to Supabase Telemetry pipeline
-            try {
-                uploadSpeakingSession({
-                    user_id: session?.user?.id,
-                    transcript: fullTranscript,
-                    band_score: mapped.overallBand,
-                    overallBand: mapped.overallBand,
-                    sub_scores: {
-                        fluency: mapped.fluency,
-                        pronunciation: mapped.pronunciation,
-                        lexical: mapped.lexical,
-                        grammar: mapped.grammar,
-                    },
-                    fluencyScore: mapped.fluency,
-                    pronunciationScore: mapped.pronunciation,
-                    lexicalScore: mapped.lexical,
-                    grammarScore: mapped.grammar,
-                    duration_seconds: sessionElapsed,
-                    studentName: session?.user?.user_metadata?.full_name || userEmail?.split('@')[0] || 'Speaking Candidate',
-                    userId: session?.user?.id
-                }).catch((e) => console.warn('[Telemetry] Speaking session upload error:', e));
-            } catch {
-                // non-blocking
-            }
+            persistEvalToSession(mapped);
         } catch (err: unknown) {
             console.error('[STEPHEN][EVAL] Backend call failed with error:', err);
             // Construct instant fallback evaluation so user is NEVER stranded on the button
-            const fallbackEval = buildInstantTranscriptEvaluation(validTurns, sessionElapsed);
+            const fallbackEval = buildInstantTranscriptEvaluation(validTurns, effectiveDuration);
             setEvaluation(fallbackEval);
             setEvalState('complete');
             setEvalError(null);
-
-            // Persist fallback evaluation back to LocalStorage and update in-memory recordings
-            const targetSessionId = activeSessionId || sessionPlayback?.id;
-            if (targetSessionId) {
-                updateSpeakingSessionEvaluation(targetSessionId, fallbackEval, userId);
-                setRecordings(prev => prev.map(r => r.id === targetSessionId ? { ...r, evaluation: fallbackEval } : r));
-                if (sessionPlayback && sessionPlayback.id === targetSessionId) {
-                    setSessionPlayback(prev => prev ? { ...prev, evaluation: fallbackEval } : null);
-                }
-            }
+            persistEvalToSession(fallbackEval);
         }
-    }, [session, transcript, sessionElapsed, selectedPartner, userEmail, activeSessionId, sessionPlayback]);
+    }, [session, selectedPartner, userEmail, activeSessionId, sessionPlayback, userId, activePartner, recordings]);
 
     const handleEvaluate = () => {
         if (sessionPlayback) {
@@ -1858,26 +2281,29 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                 text: m.text,
             }));
             setActiveSessionId(sessionPlayback.id);
-            _runEvaluation(turns);
+            _runEvaluation(turns, sessionPlayback.id, sessionPlayback.durationSeconds ?? sessionPlayback.elapsed ?? 0);
             return;
         }
 
         const turns = liveTranscriptTurnsRef.current.length > 0
             ? liveTranscriptTurnsRef.current
-            : transcript.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
-        _runEvaluation(turns);
+            : transcriptRef.current.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+        _runEvaluation(turns, sessionUuidRef.current || activeSessionId || undefined, sessionElapsedRef.current);
     };
 
     const openPlayback = (rec: SpeakingPartnerSessionRecord) => {
-        setSessionPlayback(rec);
-        setActiveSessionId(rec.id);
+        const freshRec = recordings.find(r => r.id === rec.id)
+            || getSavedSpeakingSessions(userId).find(r => r.id === rec.id)
+            || rec;
+        setSessionPlayback(freshRec);
+        setActiveSessionId(freshRec.id);
         setDrawerOpen(false);
-        setPlaybackTab('scoring'); // Default directly to scoring to see evaluated results immediately!
+        setPlaybackTab('scoring');
         setPlaybackTime(0);
         setIsPlaying(false);
 
-        if (rec.evaluation) {
-            setEvaluation(rec.evaluation);
+        if (freshRec.evaluation) {
+            setEvaluation(freshRec.evaluation);
             setEvalState('complete');
             setEvalError(null);
         } else {
@@ -1901,13 +2327,26 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             if ((targetTab === 'scoring' || targetTab === 'feedback') && evalState === 'idle' && !evaluation) {
                 const turns = liveTranscriptTurnsRef.current.length > 0
                     ? liveTranscriptTurnsRef.current
-                    : transcript.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
-                _runEvaluation(turns);
+                    : transcriptRef.current.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+                _runEvaluation(turns, sessionUuidRef.current || activeSessionId || undefined, sessionElapsedRef.current);
             }
         }
     };
 
     const handleEndCallForTab = () => {
+        intentionalCloseRef.current = true;
+        if (wsConnectTimeoutRef.current) {
+            window.clearTimeout(wsConnectTimeoutRef.current);
+            wsConnectTimeoutRef.current = null;
+        }
+        if (wsReconnectTimerRef.current) {
+            window.clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = null;
+        }
+        wsReconnectAttemptsRef.current = 0;
+        setWsReconnectAttempt(0);
+        clearAutoSendTimers();
+        commitUserTurn();
         // Close WS + audio
         if (wsRef.current) {
             try {
@@ -1915,39 +2354,13 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
             } catch (_) {}
             wsRef.current = null;
         }
+        setWsStatus('disconnected');
         _teardownAudioPipeline();
 
-        if (transcript.length > 0) {
-            const newSessionId = `sp_sess_${Date.now()}`;
-            setActiveSessionId(newSessionId);
-            const personaKey = PERSONA_KEY_MAP[activePartner.name] || 'mohona';
-            const rec: SpeakingPartnerSessionRecord = {
-                id: newSessionId,
-                persona: {
-                    id: personaKey,
-                    name: activePartner.name,
-                    avatar: activePartner.initials,
-                    color: activePartner.color,
-                    voice: activePartner.name,
-                },
-                partnerName: activePartner.name,
-                partnerInitials: activePartner.initials,
-                partnerColor: activePartner.color,
-                date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                duration: formatSessionTime(sessionElapsed),
-                elapsed: sessionElapsed,
-                startedAt: new Date(Date.now() - sessionElapsed * 1000).toISOString(),
-                endedAt: new Date().toISOString(),
-                dateFormatted: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                durationFormatted: formatSessionTime(sessionElapsed),
-                durationSeconds: sessionElapsed,
-                messages: [...transcript],
-                evaluation: null,
-                audioUrl: null,
-            };
-            saveSpeakingSession(rec, userId);
-            setRecordings(prev => [rec, ...prev.filter(r => r.id !== newSessionId)]);
-        }
+        const persisted = persistActiveSessionOnce(false);
+        const sid = persisted?.sid || sessionUuidRef.current || activeSessionId || undefined;
+        const durationSecs = persisted?.durationSecs ?? sessionElapsedRef.current;
+
         // Freeze call — keep sessionActive true so Live Call view stays mounted
         setCallEnded(true);
         setCallState('idle');
@@ -1965,10 +2378,10 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         setLiveTab(target || 'scoring');
         const turns = liveTranscriptTurnsRef.current.length > 0
             ? liveTranscriptTurnsRef.current
-            : transcript.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
+            : transcriptRef.current.map(m => ({ role: m.sender === 'ai' ? 'gemini' : 'user', text: m.text }));
         setTimeout(() => {
             setIsAnalyzing(false);
-            _runEvaluation(turns);
+            _runEvaluation(turns, sid, durationSecs);
         }, 1200);
     };
 
@@ -2010,8 +2423,11 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         const pName = rec.persona?.name || rec.partnerName || 'Speaking Partner';
                         const pInitials = rec.persona?.avatar || rec.partnerInitials || 'SP';
                         const pColor = rec.persona?.color || rec.partnerColor || 'bg-rose-500';
-                        const pDate = rec.dateFormatted || rec.date || '';
-                        const pDuration = rec.durationFormatted || rec.duration || '';
+                        const pDate = rec.endedAt ? formatLocalSessionTimestamp(rec.endedAt) : (rec.dateFormatted || rec.date || '');
+                        const durationSecs = rec.durationSeconds ?? rec.elapsed ?? 0;
+                        const pDuration = durationSecs > 0
+                            ? formatReadableDuration(durationSecs)
+                            : (rec.durationFormatted || rec.duration || '0s');
                         const msgCount = rec.messages?.length || 0;
                         const bandScore = rec.evaluation?.overallBand;
 
@@ -2033,7 +2449,7 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                             </span>
                                         )}
                                     </div>
-                                    <p className="text-[11px] text-gray-400">{pDate} · {pDuration} · {msgCount} messages</p>
+                                    <p className="text-[11px] text-gray-400">{pDate} · Duration: {pDuration} · {msgCount} messages</p>
                                 </div>
                                 <ChevronRightIcon className="w-4 h-4 text-gray-300 group-hover:text-gray-500 shrink-0" />
                             </button>
@@ -2090,7 +2506,8 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
         const pName = rec.persona?.name || rec.partnerName || 'Speaking Partner';
         const pInitials = rec.persona?.avatar || rec.partnerInitials || 'SP';
         const pColor = rec.persona?.color || rec.partnerColor || 'bg-rose-500';
-        const pDate = rec.dateFormatted || rec.date || '';
+        const pDate = rec.endedAt ? formatLocalSessionTimestamp(rec.endedAt) : (rec.dateFormatted || rec.date || '');
+        const pDurationLabel = formatReadableDuration(playbackDuration);
 
         return (
             <div className="bg-gray-50 min-h-screen flex flex-col max-w-full">
@@ -2148,6 +2565,7 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         {/* Session Info */}
                         <p className="text-lg font-semibold text-gray-800">Session with {pName}</p>
                         <p className="text-xs text-gray-400 mt-1">{pDate}</p>
+                        <p className="text-[11px] text-gray-500 font-medium mt-0.5">Duration: {pDurationLabel}</p>
 
                         {/* Spacer */}
                         <div className="flex-1" />
@@ -2350,8 +2768,34 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                     )}
 
                                     {/* State 3: Evaluated Results */}
-                                    {(evalState === 'complete' || evaluation !== null) && evaluation && (
+                                    {(evalState === 'complete' || evaluation !== null) && evaluation && (() => {
+                                        const matchedTeacherReview = verifiedSpeakingFeedback.find(
+                                            (f) =>
+                                                String(f.submission_id) === String(rec.id) ||
+                                                String(f.id) === String(rec.id)
+                                        );
+                                        return (
                                         <>
+                                            {matchedTeacherReview && matchedTeacherReview.teacher_override_band != null && (
+                                                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-1">
+                                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                        <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
+                                                            Teacher Override Band: {Number(matchedTeacherReview.teacher_override_band).toFixed(1)}
+                                                        </span>
+                                                        {matchedTeacherReview.reviewed_by_email && (
+                                                            <span className="text-[11px] text-emerald-600">
+                                                                Verified by {matchedTeacherReview.reviewed_by_email}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {matchedTeacherReview.teacher_feedback && (
+                                                        <p className="text-xs text-gray-700 leading-relaxed">
+                                                            <strong className="text-emerald-700 mr-1">Instructor Note:</strong>
+                                                            {matchedTeacherReview.teacher_feedback}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
                                             {/* Overall Band */}
                                             <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-6 text-center">
                                                 <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Overall Band</p>
@@ -2441,7 +2885,8 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                                 ))}
                                             </div>
                                         </>
-                                    )}
+                                        );
+                                    })()}
                                 </div>
                             )}
 
@@ -2471,9 +2916,27 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
 
                 {/* WS / Mic Error Banner */}
                 {wsError && (
-                    <div className="mx-4 mt-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium px-4 py-2.5 rounded-xl flex items-center justify-between">
+                    <div className={`mx-4 mt-3 border text-xs font-medium px-4 py-2.5 rounded-xl flex items-center justify-between gap-3 ${
+                        wsStatus === 'reconnecting'
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}>
                         <span>⚠ {wsError}</span>
-                        <button onClick={() => setWsError(null)} className="ml-3 text-rose-400 hover:text-rose-600 font-bold">✕</button>
+                        <div className="flex items-center gap-2 shrink-0">
+                            {wsStatus !== 'connected' && wsStatus !== 'connecting' && wsStatus !== 'reconnecting' && !callEnded && (
+                                <button
+                                    onClick={() => {
+                                        wsReconnectAttemptsRef.current = 0;
+                                        setWsReconnectAttempt(0);
+                                        handleReconnect();
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
+                                >
+                                    Retry
+                                </button>
+                            )}
+                            <button onClick={() => setWsError(null)} className="ml-1 text-rose-400 hover:text-rose-600 font-bold">✕</button>
+                        </div>
                     </div>
                 )}
 
@@ -2486,8 +2949,24 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         <div>
                             <div className="flex items-center gap-2.5">
                                 <h1 className="text-lg font-bold text-gray-900">AI Speaking Partner</h1>
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500 uppercase tracking-wider">
-                                    LIVE
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                                    wsStatus === 'connected'
+                                        ? 'bg-emerald-500/10 text-emerald-600'
+                                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                                            ? 'bg-amber-500/10 text-amber-600'
+                                            : wsStatus === 'error'
+                                                ? 'bg-rose-500/10 text-rose-600'
+                                                : 'bg-gray-100 text-gray-500'
+                                }`}>
+                                    {wsStatus === 'connected'
+                                        ? 'LIVE'
+                                        : wsStatus === 'reconnecting'
+                                            ? `RECONNECTING (${wsReconnectAttempt}/3)`
+                                            : wsStatus === 'connecting'
+                                                ? 'CONNECTING'
+                                                : wsStatus === 'error'
+                                                    ? 'CONNECTION ERROR'
+                                                    : 'OFFLINE'}
                                 </span>
                             </div>
                             <p className="text-xs text-gray-500">Talking with {activePartner.name}</p>
@@ -2523,8 +3002,34 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                 {activePartner.initials}
                             </div>
                             <div className="absolute -bottom-1 -right-1 bg-white rounded-full px-2 py-0.5 shadow-sm border border-gray-100 flex items-center gap-1">
-                                <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                                <span className="text-[10px] font-bold text-emerald-600">LIVE</span>
+                                <div className={`w-2 h-2 rounded-full ${
+                                    wsStatus === 'connected'
+                                        ? 'bg-emerald-500 animate-pulse'
+                                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                                            ? 'bg-amber-400 animate-pulse'
+                                            : wsStatus === 'error'
+                                                ? 'bg-rose-500'
+                                                : 'bg-gray-300'
+                                }`} />
+                                <span className={`text-[10px] font-bold ${
+                                    wsStatus === 'connected'
+                                        ? 'text-emerald-600'
+                                        : wsStatus === 'connecting' || wsStatus === 'reconnecting'
+                                            ? 'text-amber-600'
+                                            : wsStatus === 'error'
+                                                ? 'text-rose-600'
+                                                : 'text-gray-500'
+                                }`}>
+                                    {wsStatus === 'connected'
+                                        ? 'LIVE'
+                                        : wsStatus === 'reconnecting'
+                                            ? 'RETRYING'
+                                            : wsStatus === 'connecting'
+                                                ? 'WAIT'
+                                                : wsStatus === 'error'
+                                                    ? 'ERROR'
+                                                    : 'OFF'}
+                                </span>
                             </div>
                         </div>
                         <p className="text-lg font-semibold text-gray-800">
@@ -2563,34 +3068,37 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                         </div>
                         <div className="flex-1" />
                         {!callEnded ? (
-                            <div className="flex items-center gap-4 mt-6">
-                                <button
-                                    onClick={() => setSpeakerMuted(!speakerMuted)}
-                                    className="w-12 h-12 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition-colors text-gray-600"
-                                >
-                                    {speakerMuted ? <VolumeOffIcon className="w-5 h-5" /> : <VolumeIcon className="w-5 h-5" />}
-                                </button>
-                                <button
-                                    onClick={handleEndCall}
-                                    className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-700 flex items-center justify-center text-white transition-all shadow-lg shadow-rose-900/40"
-                                    title="End Call"
-                                >
-                                    <PhoneOff className="w-5 h-5" />
-                                </button>
-                                <button
-                                    onClick={handleTapToSpeak}
-                                    disabled={turnState === 'AI_SPEAKING' || turnState === 'AI_THINKING'}
-                                    title={turnState === 'USER_RECORDING' ? 'Tap to finish answer' : turnState === 'USER_READY' ? 'Tap to speak' : `${activePartner.name} is busy`}
-                                    className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
-                                        turnState === 'USER_RECORDING'
-                                            ? 'bg-rose-600 text-white animate-pulse shadow-md cursor-pointer'
-                                            : turnState === 'USER_READY'
-                                            ? 'bg-slate-900 hover:bg-slate-800 text-white shadow-sm cursor-pointer'
-                                            : 'bg-gray-100 text-gray-400 opacity-60 cursor-not-allowed'
-                                    }`}
-                                >
-                                    <MicIcon className="w-5 h-5" />
-                                </button>
+                            <div className="flex flex-col items-center gap-2 mt-6">
+                                <div className="flex items-center gap-4">
+                                    <button
+                                        onClick={() => setSpeakerMuted(!speakerMuted)}
+                                        className="w-12 h-12 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition-colors text-gray-600"
+                                    >
+                                        {speakerMuted ? <VolumeOffIcon className="w-5 h-5" /> : <VolumeIcon className="w-5 h-5" />}
+                                    </button>
+                                    <button
+                                        onClick={handleEndCall}
+                                        className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-700 flex items-center justify-center text-white transition-all shadow-lg shadow-rose-900/40"
+                                        title="End Call"
+                                    >
+                                        <PhoneOff className="w-5 h-5" />
+                                    </button>
+                                    <button
+                                        onClick={handleTapToSpeak}
+                                        disabled={turnState === 'AI_SPEAKING' || turnState === 'AI_THINKING'}
+                                        title={turnState === 'USER_RECORDING' ? 'Tap to finish answer' : turnState === 'USER_READY' ? 'Tap to speak' : `${activePartner.name} is busy`}
+                                        className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+                                            turnState === 'USER_RECORDING'
+                                                ? 'bg-rose-600 text-white animate-pulse shadow-md cursor-pointer'
+                                                : turnState === 'USER_READY'
+                                                ? 'bg-slate-900 hover:bg-slate-800 text-white shadow-sm cursor-pointer'
+                                                : 'bg-gray-100 text-gray-400 opacity-60 cursor-not-allowed'
+                                        }`}
+                                    >
+                                        <MicIcon className="w-5 h-5" />
+                                    </button>
+                                </div>
+                                <span className="text-[11px] text-gray-400 font-medium">Spacebar to speak / send</span>
                             </div>
                         ) : (
                             <div className="mt-6 text-center">
@@ -2690,16 +3198,32 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                     ))}
                                     <div ref={transcriptEndRef} />
                                 </div>
-                                <div className="px-6 py-4 border-t border-gray-100 flex justify-center shrink-0">
+                                <div className="px-6 py-4 border-t border-gray-100 flex flex-col items-center gap-1.5 shrink-0">
                                     {callEnded ? (
                                         <div className="bg-gray-100 text-gray-500 font-medium px-6 py-3 rounded-full border border-gray-200 flex items-center gap-2">
                                             <span className="text-xs">Call ended — switch to AI Feedback or AI Scoring for analysis</span>
                                         </div>
-                                    ) : callState === 'connecting' ? (
+                                    ) : wsStatus === 'reconnecting' ? (
+                                        <div className="bg-amber-50 text-amber-700 font-medium px-6 py-3 rounded-full border border-amber-200 flex items-center gap-2">
+                                            <SpinnerIcon className="w-4 h-4 text-amber-600 animate-spin" />
+                                            <span>Reconnecting ({wsReconnectAttempt}/3)...</span>
+                                        </div>
+                                    ) : callState === 'connecting' || wsStatus === 'connecting' ? (
                                         <div className="bg-slate-100 text-slate-700 font-medium px-6 py-3 rounded-full border border-slate-200 flex items-center gap-2">
                                             <SpinnerIcon className="w-4 h-4 text-slate-600 animate-spin" />
                                             <span>Connecting to server...</span>
                                         </div>
+                                    ) : wsStatus === 'error' ? (
+                                        <button
+                                            onClick={() => {
+                                                wsReconnectAttemptsRef.current = 0;
+                                                setWsReconnectAttempt(0);
+                                                handleReconnect();
+                                            }}
+                                            className="bg-rose-600 hover:bg-rose-700 cursor-pointer text-white font-medium px-6 py-3 rounded-full shadow-lg transition-all flex items-center gap-2"
+                                        >
+                                            <span>↻ Reconnect Session</span>
+                                        </button>
                                     ) : turnState === 'AI_SPEAKING' ? (
                                         <button
                                             disabled={true}
@@ -2708,20 +3232,32 @@ const AISpeakingPartnerView: React.FC<AISpeakingPartnerViewProps> = ({ userEmail
                                             <span>🎙️ {activePartner.name} is speaking...</span>
                                         </button>
                                     ) : turnState === 'USER_READY' ? (
-                                        <button
-                                            onClick={handleStartSpeaking}
-                                            disabled={false}
-                                            className="bg-slate-900 border border-slate-700 hover:border-slate-500 cursor-pointer text-white font-medium px-6 py-3 rounded-full shadow-lg transition-all flex items-center gap-2"
-                                        >
-                                            <span>🎙️ Tap to Speak</span>
-                                        </button>
+                                        <>
+                                            <button
+                                                onClick={handleStartSpeaking}
+                                                disabled={false}
+                                                className="bg-slate-900 border border-slate-700 hover:border-slate-500 cursor-pointer text-white font-medium px-6 py-3 rounded-full shadow-lg transition-all flex items-center gap-2"
+                                            >
+                                                <span>🎙️ Tap to Speak</span>
+                                            </button>
+                                            <span className="text-[11px] text-gray-400 font-medium">Spacebar to speak / send</span>
+                                        </>
                                     ) : turnState === 'USER_RECORDING' ? (
-                                        <button
-                                            onClick={handleFinishAnswer}
-                                            className="bg-rose-600 hover:bg-rose-700 text-white font-medium px-6 py-3 rounded-full shadow-lg animate-pulse flex items-center gap-2 cursor-pointer transition-all"
-                                        >
-                                            <span>🔴 Recording... Tap to Finish Answer</span>
-                                        </button>
+                                        <>
+                                            <button
+                                                onClick={handleFinishAnswer}
+                                                className="bg-rose-600 hover:bg-rose-700 text-white font-medium px-6 py-3 rounded-full shadow-lg animate-pulse flex items-center gap-2 cursor-pointer transition-all"
+                                            >
+                                                <span>🔴 Recording... Tap to Finish Answer</span>
+                                            </button>
+                                            {silenceCountdownSec !== null ? (
+                                                <span className="text-[11px] text-rose-500 font-semibold">
+                                                    Auto-sending in {silenceCountdownSec}s... or press Space to send now
+                                                </span>
+                                            ) : (
+                                                <span className="text-[11px] text-gray-400 font-medium">Spacebar to speak / send</span>
+                                            )}
+                                        </>
                                     ) : turnState === 'AI_THINKING' ? (
                                         <button
                                             disabled={true}

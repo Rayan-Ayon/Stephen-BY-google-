@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Depends, File, Form, UploadFile, WebSocket, WebSocketDisconnect, Query, Request
 from google import genai
 from google.genai import errors as genai_errors, types
+from app.services.org_quota_service import enforce_and_consume_org_ai_credit, resolve_workspace_scope
 from app.schemas.speaking import (
     SpeakingEvaluationResponse,
     CriteriaBreakdown,
@@ -29,6 +30,7 @@ from app.schemas.speaking import (
 from app.services.llm_service import get_client
 from app.services.supabase_service import get_supabase
 from app.core.auth import get_current_user, get_current_user_optional, decode_supabase_jwt, AuthUser
+from app.core.rate_limit import rate_limit_ai
 from app.core.config import GEMINI_API_KEY, GEMINI_MODEL, GEMINI_LIVE_MODEL
 
 logger = logging.getLogger(__name__)
@@ -156,12 +158,15 @@ SCORING RULES:
 
 # Verified Live models supporting bidirectional streaming (bidiGenerateContent):
 VALID_LIVE_MODELS = [
+    "gemini-4-live",
+    "gemini-3.8-live",
     "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.5-flash-native-audio-latest",
-    "gemini-2.5-flash-native-audio-preview-09-2025",
 ]
 
 FALLBACK_LIVE_MODELS = VALID_LIVE_MODELS
+TTS_FALLBACK_MODEL = "gemini-2.5-flash-preview-tts"
+TEXT_EXAMINER_MODELS = [GEMINI_MODEL or "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
 
 LIVE_EXAMINER_PROMPT = """CRITICAL CONVERSATIONAL RULES:
 1. DO NOT speak or write your internal thoughts, role notes, or planning headers (NEVER output words like '**Clarifying Roles**' or '**Acknowledging Details**').
@@ -264,6 +269,8 @@ async def speaking_session_ws(
     persona: str = Query("mohona"),
     candidate_name: str = Query("Farhan"),
     local_hour: int = Query(12),
+    workspace_scope: str = Query(""),
+    org_id: str = Query(""),
 ):
     """
     WebSocket gateway for real-time IELTS Speaking sessions via Gemini Live API.
@@ -278,6 +285,22 @@ async def speaking_session_ws(
 
     await websocket.accept()
     logger.info(f"WS speaking session opened: user={user.user_id}, candidate={candidate_name}, part={part}, topic={topic}, persona={persona}")
+
+    if workspace_scope.strip().lower() == "enterprise" and org_id.strip():
+        try:
+            enforce_and_consume_org_ai_credit(
+                get_supabase(),
+                user_id=user.user_id,
+                user_email=user.email,
+                workspace_scope=workspace_scope,
+                org_id=org_id,
+                amount=1,
+            )
+        except HTTPException as quota_err:
+            detail_obj = quota_err.detail if isinstance(quota_err.detail, dict) else {"code": "QUOTA_BLOCKED", "detail": str(quota_err.detail)}
+            await websocket.send_json({"type": "error", "code": detail_obj.get("code"), "error": detail_obj.get("detail")})
+            await websocket.close(code=1008, reason=str(detail_obj.get("code") or "Quota blocked"))
+            return
 
     if not GEMINI_API_KEY:
         await websocket.send_json({"type": "error", "error": "GEMINI_API_KEY not configured"})
@@ -295,8 +318,9 @@ async def speaking_session_ws(
     persona_voice = persona_cfg["voice"]
     persona_instruction = persona_cfg["system_instruction"]
 
-    # ── Gemini Live session ───────────────────────────────────────────────
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    # ── Gemini Live session (v1beta required for google-genai >= 3.0) ───────
+    live_client = genai.Client(api_key=GEMINI_API_KEY, http_options={"api_version": "v1beta"})
+    text_client = get_client()
 
     # Transcript accumulator
     transcript_parts: list[dict] = []
@@ -304,38 +328,33 @@ async def speaking_session_ws(
     # Last client activity timestamp (for idle timeout)
     last_activity = time.time()
 
-    try:
-        config = types.LiveConnectConfig(
-            response_modalities=[types.Modality.AUDIO],
-            system_instruction=types.Content(parts=[types.Part(text=(
-                _build_examiner_system_instruction(persona_name, candidate_name)
-                + "\n\n" + persona_instruction
-                + "\n\n" + SPEAKING_FLOW_INSTRUCTION
-                + "\n\nLANGUAGE: The candidate speaks English with a Bangladeshi/South Asian accent. Always conduct the test in English."
-            ))]),
-            # Disable chain-of-thought so no planning monologue is produced or spoken.
-            thinking_config=types.ThinkingConfig(thinking_budget=0, include_thoughts=False),
-            realtime_input_config=types.RealtimeInputConfig(
+    def _build_live_config(model_name: str) -> types.LiveConnectConfig:
+        sys_text = (
+            _build_examiner_system_instruction(persona_name, candidate_name)
+            + "\n\n" + persona_instruction
+            + "\n\n" + SPEAKING_FLOW_INSTRUCTION
+            + "\n\nLANGUAGE: The candidate speaks English with a Bangladeshi/South Asian accent. Always conduct the test in English."
+        )
+        cfg_kwargs = {
+            "response_modalities": [types.Modality.AUDIO],
+            "system_instruction": types.Content(parts=[types.Part(text=sys_text)]),
+            "realtime_input_config": types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(
                     silence_duration_ms=2000
                 )
             ),
-            input_audio_transcription=types.AudioTranscriptionConfig(),
-            output_audio_transcription=types.AudioTranscriptionConfig(),
-            speech_config=types.SpeechConfig(
+            "input_audio_transcription": types.AudioTranscriptionConfig(),
+            "output_audio_transcription": types.AudioTranscriptionConfig(),
+            "speech_config": types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=persona_voice)
                 )
             ),
-        )
-    except Exception as cfg_err:
-        logger.exception("[STEPHEN][WS] Invalid LiveConnectConfig")
-        try:
-            await websocket.send_json({"type": "error", "error": f"Server config error: {cfg_err}"})
-            await websocket.close(code=1011, reason="Invalid Live config")
-        except Exception:
-            pass
-        return
+        }
+        # Legacy native-audio models accept thinking_budget=0; gemini-4-live defaults to MINIMAL when omitted
+        if "gemini-4-live" not in model_name and "gemini-3.8-live" not in model_name:
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0, include_thoughts=False)
+        return types.LiveConnectConfig(**cfg_kwargs)
 
     # Initialize debug WAV recorder for audio verification
     debug_wav = None
@@ -355,7 +374,8 @@ async def speaking_session_ws(
     for model_name in FALLBACK_LIVE_MODELS:
         logger.info(f"[STEPHEN][LIVE_API] Attempting WebSocket connection with model: '{model_name}'")
         try:
-            async with client.aio.live.connect(model=model_name, config=config) as session:
+            config = _build_live_config(model_name)
+            async with live_client.aio.live.connect(model=model_name, config=config) as session:
                 active_model = model_name
                 session_opened = True
                 logger.info(f"Gemini Live session opened: model={active_model}, persona={persona_name}, voice={persona_voice}")
@@ -624,13 +644,209 @@ async def speaking_session_ws(
             continue
 
     if not session_opened:
-        error_msg = f"All Gemini Live models unavailable: {last_connect_error}"
-        logger.error(error_msg)
+        logger.warning(
+            f"[STEPHEN][LIVE_API] Upstream Live WebSocket unavailable ({last_connect_error}); "
+            "switching seamlessly to Gemini turn-based Audio Bridge."
+        )
+        part_label = {1: "Part 1", 2: "Part 2", 3: "Part 3"}.get(part, "Part 1")
+        time_greeting = "Good morning" if local_hour < 12 else "Good afternoon" if local_hour < 17 else "Good evening"
+        system_prompt = (
+            _build_examiner_system_instruction(persona_name, candidate_name)
+            + "\n\n" + persona_instruction
+            + "\n\n" + SPEAKING_FLOW_INSTRUCTION
+            + "\n\nLANGUAGE: The candidate speaks English with a Bangladeshi/South Asian accent. Always conduct the test in English."
+            + "\nRespond with ONLY 1 to 2 crisp spoken sentences (under 35 words). No markdown, asterisks, or stage notes."
+        )
+
+        async def _generate_examiner_reply(prompt_text: str) -> str:
+            for m_name in TEXT_EXAMINER_MODELS:
+                try:
+                    resp = await asyncio.wait_for(
+                        text_client.aio.models.generate_content(
+                            model=m_name,
+                            contents=prompt_text,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_prompt,
+                            ),
+                        ),
+                        timeout=12.0,
+                    )
+                    cleaned = sanitize_examiner_transcript(resp.text or "")
+                    if cleaned:
+                        return cleaned.strip()
+                except Exception as gen_err:
+                    logger.warning(f"[STEPHEN][TURN_BRIDGE] Text reply failed on {m_name}: {gen_err}")
+            return f"{time_greeting}, {candidate_name}. Welcome to IELTS Speaking {part_label}. Could you tell me a little about where you live?"
+
+        async def _synthesize_pcm_24k(spoken_text: str) -> bytes:
+            if not spoken_text:
+                return b""
+            try:
+                tts_resp = await asyncio.wait_for(
+                    live_client.aio.models.generate_content(
+                        model=TTS_FALLBACK_MODEL,
+                        contents=f"Speak naturally in a warm IELTS examiner tone: {spoken_text}",
+                        config=types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=persona_voice)
+                                )
+                            ),
+                        ),
+                    ),
+                    timeout=15.0,
+                )
+                pcm_chunks = []
+                if tts_resp and tts_resp.candidates:
+                    content = tts_resp.candidates[0].content
+                    if content and content.parts:
+                        for p in content.parts:
+                            inline = getattr(p, "inline_data", None)
+                            if inline and getattr(inline, "data", None):
+                                raw_bytes = inline.data
+                                if isinstance(raw_bytes, str):
+                                    raw_bytes = base64.b64decode(raw_bytes)
+                                pcm_chunks.append(raw_bytes)
+                return b"".join(pcm_chunks)
+            except Exception as tts_err:
+                logger.warning(f"[STEPHEN][TURN_BRIDGE] TTS synthesis failed: {tts_err}")
+                return b""
+
+        async def _emit_examiner_turn(examiner_text: str) -> None:
+            _append_transcript_chunk(transcript_parts, "gemini", examiner_text)
+            await websocket.send_json({"type": "gemini_transcript", "text": examiner_text})
+            pcm_audio = await _synthesize_pcm_24k(examiner_text)
+            if pcm_audio:
+                chunk_size = 4096
+                for offset in range(0, len(pcm_audio), chunk_size):
+                    await websocket.send_bytes(pcm_audio[offset : offset + chunk_size])
+            await websocket.send_json({"type": "turn_complete"})
+
+        async def _bridge_heartbeat():
+            try:
+                while True:
+                    await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+                    try:
+                        await websocket.send_json({"type": "ping"})
+                    except Exception:
+                        break
+            except asyncio.CancelledError:
+                pass
+
+        hb_task = asyncio.create_task(_bridge_heartbeat())
         try:
-            await websocket.send_json({"type": "error", "error": error_msg})
-            await websocket.close(code=1011, reason="Model fallback exhausted")
-        except Exception:
-            pass
+            topic_note = f" about {topic}" if topic else " about their hometown or daily work/study"
+            greeting_text = await _generate_examiner_reply(
+                f"Greet the candidate ({candidate_name}) warmly for {time_greeting} in IELTS Speaking {part_label} and ask 1 opening question{topic_note}."
+            )
+            await _emit_examiner_turn(greeting_text)
+
+            turn_audio = bytearray()
+            turn_user_text_parts: list[str] = []
+
+            while True:
+                msg = await websocket.receive()
+                last_activity = time.time()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+
+                if msg.get("bytes"):
+                    turn_audio.extend(msg["bytes"])
+                    if debug_wav and getattr(debug_wav, "_file", None) is not None:
+                        try:
+                            debug_wav.writeframes(msg["bytes"])
+                        except Exception:
+                            pass
+                elif msg.get("text"):
+                    try:
+                        data = json.loads(msg["text"])
+                    except json.JSONDecodeError:
+                        data = {}
+
+                    if not isinstance(data, dict):
+                        continue
+
+                    m_type = data.get("type")
+                    if m_type in ("start", "pong"):
+                        continue
+                    elif m_type == "user_speech_transcript":
+                        speech_chunk = str(data.get("text") or "").strip()
+                        is_final = bool(data.get("is_final", True))
+                        if speech_chunk and is_final:
+                            turn_user_text_parts.append(speech_chunk)
+                    elif m_type == "text":
+                        txt = str(data.get("text") or "").strip()
+                        if txt:
+                            turn_user_text_parts.append(txt)
+                    elif m_type == "turn_complete":
+                        candidate_text = " ".join(p for p in turn_user_text_parts if p).strip()
+                        if not candidate_text and len(turn_audio) > 3200:
+                            # Attempt short Gemini audio transcription fallback if speech text absent
+                            try:
+                                import io as _io
+                                wav_buf = _io.BytesIO()
+                                with wave.open(wav_buf, "wb") as wf:
+                                    wf.setnchannels(1)
+                                    wf.setsampwidth(2)
+                                    wf.setframerate(16000)
+                                    wf.writeframes(bytes(turn_audio[: 16000 * 2 * 25]))
+                                stt_resp = await asyncio.wait_for(
+                                    text_client.aio.models.generate_content(
+                                        model="gemini-3.5-flash-lite",
+                                        contents=[
+                                            types.Part.from_bytes(data=wav_buf.getvalue(), mime_type="audio/wav"),
+                                            "Transcribe the English speech verbatim in plain text (no labels).",
+                                        ],
+                                    ),
+                                    timeout=6.0,
+                                )
+                                if stt_resp and stt_resp.text:
+                                    candidate_text = stt_resp.text.strip()
+                            except Exception:
+                                pass
+
+                        if not candidate_text:
+                            secs_spoken = max(1, round(len(turn_audio) / 32000))
+                            candidate_text = f"[Spoken response recorded ({secs_spoken}s)]"
+
+                        turn_audio.clear()
+                        turn_user_text_parts.clear()
+
+                        _append_transcript_chunk(transcript_parts, "user", candidate_text)
+                        await websocket.send_json({"type": "user_transcript", "text": candidate_text})
+
+                        history_lines = "\n".join(
+                            f"{'Examiner' if p['role'] == 'gemini' else 'Candidate'}: {p['text']}"
+                            for p in transcript_parts[-12:]
+                        )
+                        next_prompt = (
+                            f"Conversation so far:\n{history_lines}\n\n"
+                            f"Respond as {persona_name} in IELTS Speaking {part_label} with 1 brief acknowledgement and 1 natural follow-up question."
+                        )
+                        reply_text = await _generate_examiner_reply(next_prompt)
+                        await _emit_examiner_turn(reply_text)
+        except (WebSocketDisconnect, RuntimeError, asyncio.CancelledError):
+            logger.info("WS turn-based bridge closed by client")
+        finally:
+            hb_task.cancel()
+            try:
+                if debug_wav:
+                    debug_wav.close()
+            except Exception:
+                pass
+            full_transcript = "\n".join(
+                f"{'Examiner' if p['role'] == 'gemini' else 'Candidate'}: {p['text']}"
+                for p in transcript_parts
+            )
+            try:
+                await websocket.send_json({
+                    "type": "session_ended",
+                    "transcript": full_transcript,
+                    "turns": transcript_parts,
+                })
+            except Exception:
+                pass
 
     logger.info("WS speaking session closed")
 
@@ -945,17 +1161,19 @@ async def evaluate_multi_questions_session(
     questions: list[dict],
     attempt_id: str | None,
     user: AuthUser,
+    workspace_scope: str | None = None,
+    org_id: str | None = None,
 ) -> SpeakingEvaluationResponse:
-    eval_models = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.0-flash"]
+    eval_models = [GEMINI_MODEL or "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
     eval_model = eval_models[0]
     
     client = None
     api_key = GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if api_key:
-        try:
-            client = get_client()
-        except Exception as e:
-            logger.warning(f"Could not initialize Gemini client: {e}")
+    if not api_key or not client:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "AI_SERVICE_UNAVAILABLE", "detail": "Speaking evaluation AI service is not configured."},
+        )
 
     # Evaluate all questions with concurrency semaphore
     sem = asyncio.Semaphore(4)
@@ -1072,10 +1290,19 @@ async def evaluate_multi_questions_session(
     if attempt_id:
         try:
             db = get_supabase()
+            scope, resolved_org_id = resolve_workspace_scope(
+                db,
+                user_id=user.user_id,
+                user_email=user.email,
+                workspace_scope=workspace_scope,
+                org_id=org_id,
+            )
             db.table("speaking_submissions").insert({
                 "submission_id": attempt_id,
                 "user_id": user.user_id,
                 "user_email": user.email,
+                "org_id": resolved_org_id,
+                "workspace_scope": scope,
                 "question_prompt": f"IELTS Speaking Mock Exam ({len(evaluated_questions)} questions)",
                 "overall_band": result.overallBand,
                 "fluency_score": fc,
@@ -1095,7 +1322,7 @@ async def evaluate_multi_questions_session(
 # POST endpoint — post-call evaluation (file OR transcript)
 # ---------------------------------------------------------------------------
 
-@router.post("/ielts/evaluate-speaking")
+@router.post("/ielts/evaluate-speaking", dependencies=[Depends(rate_limit_ai("ielts_evaluate_speaking", limit=30, window_seconds=60))])
 async def evaluate_speaking(
     request: Request,
     user: AuthUser = Depends(get_current_user),
@@ -1114,12 +1341,17 @@ async def evaluate_speaking(
     topic = None
     file = None
 
+    req_workspace_scope = request.headers.get("x-workspace-scope")
+    req_org_id = request.headers.get("x-org-id")
+
     if "application/json" in content_type:
         try:
             body = await request.json()
         except Exception:
             body = {}
-        
+        req_workspace_scope = body.get("workspace_scope") or req_workspace_scope
+        req_org_id = body.get("org_id") or req_org_id
+
         # Check for multi-question session
         multi_questions = body.get("questions")
         if not multi_questions and ("part1" in body or "part2" in body or "part3" in body):
@@ -1133,10 +1365,20 @@ async def evaluate_speaking(
                 multi_questions.append({**q, "part": 3})
 
         if multi_questions and isinstance(multi_questions, list):
+            scope, resolved_org_id = enforce_and_consume_org_ai_credit(
+                get_supabase(),
+                user_id=effective_user.user_id,
+                user_email=effective_user.email,
+                workspace_scope=req_workspace_scope,
+                org_id=req_org_id,
+                amount=1,
+            )
             return await evaluate_multi_questions_session(
                 questions=multi_questions,
                 attempt_id=body.get("attempt_id") or body.get("submission_id"),
                 user=effective_user,
+                workspace_scope=scope,
+                org_id=resolved_org_id,
             )
 
         question_prompt = str(body.get("question_prompt") or "")
@@ -1160,13 +1402,28 @@ async def evaluate_speaking(
             try:
                 parsed_q = json.loads(str(raw_questions_json))
                 if isinstance(parsed_q, list) and len(parsed_q) > 0:
+                    f_scope = str(form.get("workspace_scope") or req_workspace_scope or "")
+                    f_org = str(form.get("org_id") or req_org_id or "")
+                    scope, resolved_org_id = enforce_and_consume_org_ai_credit(
+                        get_supabase(),
+                        user_id=effective_user.user_id,
+                        user_email=effective_user.email,
+                        workspace_scope=f_scope,
+                        org_id=f_org,
+                        amount=1,
+                    )
                     return await evaluate_multi_questions_session(
                         questions=parsed_q,
                         attempt_id=str(form.get("attempt_id") or form.get("submission_id") or ""),
                         user=effective_user,
+                        workspace_scope=scope,
+                        org_id=resolved_org_id,
                     )
             except Exception as e:
                 logger.warning(f"Failed to parse form questions_json: {e}")
+
+        req_workspace_scope = str(form.get("workspace_scope") or req_workspace_scope or "") or None
+        req_org_id = str(form.get("org_id") or req_org_id or "") or None
 
         question_prompt = str(form.get("question_prompt") or "")
         submission_id = form.get("submission_id")
@@ -1182,9 +1439,18 @@ async def evaluate_speaking(
     if not transcript and not file:
         transcript = "Candidate: I would like to practice speaking English for IELTS.\nExaminer: Let's discuss your daily routine and interests."
 
+    enforce_and_consume_org_ai_credit(
+        get_supabase(),
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=req_workspace_scope,
+        org_id=req_org_id,
+        amount=1,
+    )
+
     tmp_path = None
     max_retries = 3
-    eval_models = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.0-flash"]
+    eval_models = [GEMINI_MODEL or "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]
     eval_model = eval_models[0]
     response = None
     last_error = None
@@ -1343,11 +1609,21 @@ Listen to the audio recording and provide a detailed evaluation following the of
         # Persist to Supabase
         if submission_id:
             try:
+                from app.services.org_quota_service import resolve_workspace_scope
                 db = get_supabase()
+                scope, resolved_org_id = resolve_workspace_scope(
+                    db,
+                    user_id=user.user_id,
+                    user_email=user.email,
+                    workspace_scope=req_workspace_scope,
+                    org_id=req_org_id,
+                )
                 db.table("speaking_submissions").insert({
                     "submission_id": submission_id,
                     "user_id": user.user_id,
                     "user_email": user.email,
+                    "org_id": resolved_org_id,
+                    "workspace_scope": scope,
                     "question_prompt": question_prompt or (transcript[:500] if transcript else ""),
                     "overall_band": result.overallBand,
                     "fluency_score": result.fluency.score,
@@ -1361,9 +1637,17 @@ Listen to the audio recording and provide a detailed evaluation following the of
                 logger.warning(f"Failed to persist speaking evaluation: {db_err}")
 
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Speaking evaluation error: {type(e).__name__}: {e}", exc_info=True)
-        return _generate_heuristic_speaking_evaluation(transcript or "")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "AI_SERVICE_UNAVAILABLE",
+                "detail": "Speaking evaluation AI service is temporarily unavailable. Please retry in a moment.",
+            },
+        )
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:

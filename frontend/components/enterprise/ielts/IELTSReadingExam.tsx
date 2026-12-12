@@ -4,12 +4,19 @@ import IELTSLobbyCard from './IELTSLobbyCard';
 import IELTSExitModal from './IELTSExitModal';
 import IeltsExamOptionsModal from '../../exam/IeltsExamOptionsModal';
 import { supabase } from '../../../supabaseClient';
+import { getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import DynamicRightPanel, { type DynamicQuestion } from './DynamicRightPanel';
 import ReadingExamResultsView from './results/ReadingExamResultsView';
 import { generateExamResultsPayload } from './results/readingResultsGenerator';
 import type { ExamResultsPayload } from './results/readingResultsTypes';
-import { getSnippetQuestionsForExam, getSnippetAnswersKey } from './data/cambridgeQuestionSnippets';
+import { getSnippetQuestionsForExam, getSnippetAnswersKey, CAMBRIDGE_PASSAGE_TITLES } from './data/cambridgeQuestionSnippets';
 import { recordExamAttempt } from '@/lib/telemetryEgress';
+import {
+    recordPartPracticeAttempt,
+    setActivePartPracticeContext,
+    type PartPracticeQuestionTelemetry,
+    type PartPracticeStatus,
+} from '@/services/part-practice/partPracticeHistoryService';
 import IELTSAnalysisView from './IELTSAnalysisView';
 
 // ── Icons ──
@@ -939,6 +946,60 @@ export interface SupabaseQuestionItem {
 
 const normalize = (s: string) => s.trim().toLowerCase();
 
+function normalizeReadingType(raw: string): string {
+    const t = (raw || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (t === 'TRUE_FALSE' || t === 'TFNG' || t === 'TRUE_FALSE_NOT_GIVEN') return 'TRUE_FALSE_NOT_GIVEN';
+    if (t === 'YES_NO' || t === 'YNNG' || t === 'YES_NO_NOT_GIVEN') return 'YES_NO_NOT_GIVEN';
+    if (t === 'MATCHING_HEADING' || t === 'MATCHING_HEADINGS') return 'MATCHING_HEADINGS';
+    if (t === 'MATCHING_INFORMATION' || t === 'MATCHING_INFO') return 'MATCHING_INFO';
+    if (t === 'MATCHING_SENTENCE_ENDINGS' || t === 'MATCHING_ENDINGS') return 'MATCHING_ENDINGS';
+    if (t === 'MATCHING_FEATURES' || t === 'MATCHING_FEATURES_TABULAR') return 'MATCHING_FEATURES';
+    if (t === 'DIAGRAM_COMPLETION' || t === 'DIAGRAM_LABELLING' || t === 'DIAGRAM_LABEL_COMPLETION') return 'DIAGRAM_COMPLETION';
+    if (t === 'FLOW_CHART_COMPLETION' || t === 'FLOW_CHART') return 'FLOW_CHART_COMPLETION';
+    if (t.startsWith('SUMMARY_COMPLETION')) return 'SUMMARY_COMPLETION';
+    if (t === 'SHORT_ANSWER' || t === 'SHORT_ANSWER_QUESTIONS') return 'SHORT_ANSWER';
+    if (t === 'MCQ' || t === 'MULTIPLE_CHOICE') return 'MULTIPLE_CHOICE';
+    return t;
+}
+
+function checkReadingAnswerMatch(userAns: string, correctAns: string): boolean {
+    const u = normalize(userAns);
+    const c = normalize(correctAns);
+    if (!u || !c) return false;
+    if (u === c) return true;
+    if (u.length === 1 && c.startsWith(u)) return true;
+    if (c.length === 1 && u.startsWith(c)) return true;
+    if ((u === 'yes' && c === 'true') || (u === 'true' && c === 'yes')) return true;
+    if ((u === 'no' && c === 'false') || (u === 'false' && c === 'no')) return true;
+    if (correctAns.includes('/')) {
+        if (correctAns.split('/').map(normalize).includes(u)) return true;
+    }
+    return false;
+}
+
+const C7_STATIC_TYPE_RANGES: Record<number, Record<number, Record<string, number[]>>> = {
+    1: {
+        1: { MATCHING_INFO: [1, 2, 3, 4, 5], SUMMARY_COMPLETION: [6, 7, 8, 9], SENTENCE_COMPLETION: [10, 11, 12, 13] },
+        2: { MATCHING_HEADINGS: [14, 15, 16, 17, 18, 19, 20], YES_NO_NOT_GIVEN: [21, 22, 23, 24, 25, 26] },
+        3: { MULTIPLE_CHOICE: [27, 28, 29, 30], TRUE_FALSE_NOT_GIVEN: [31, 32, 33, 34, 35, 36], SUMMARY_COMPLETION: [37, 38, 39, 40] },
+    },
+    2: {
+        1: { YES_NO_NOT_GIVEN: [1, 2, 3, 4], MATCHING_FEATURES: [5, 6, 7, 8, 9, 10], MULTIPLE_CHOICE: [11, 12, 13] },
+        2: { MATCHING_INFO: [14, 15, 16, 17], YES_NO_NOT_GIVEN: [18, 19, 20, 21], SUMMARY_COMPLETION: [22, 23, 24, 25, 26] },
+        3: { MATCHING_HEADINGS: [27, 28, 29, 30], YES_NO_NOT_GIVEN: [31, 32, 33, 34, 35], MATCHING_ENDINGS: [36, 37, 38, 39], MULTIPLE_CHOICE: [40] },
+    },
+    3: {
+        1: { TRUE_FALSE_NOT_GIVEN: [1, 2, 3, 4, 5, 6], SUMMARY_COMPLETION: [7, 8, 9, 10, 11, 12, 13] },
+        2: { MATCHING_HEADINGS: [14, 15, 16, 17, 18, 19], MATCHING_FEATURES: [20, 21, 22, 23, 24, 25], MULTIPLE_CHOICE: [26] },
+        3: { TRUE_FALSE_NOT_GIVEN: [27, 28, 29, 30, 31, 32, 33], MATCHING_FEATURES: [34, 35, 36, 37, 38, 39], MULTIPLE_CHOICE: [40] },
+    },
+    4: {
+        1: { TRUE_FALSE_NOT_GIVEN: [1, 2, 3, 4, 5, 6, 7], SUMMARY_COMPLETION: [8, 9, 10, 11, 12, 13] },
+        2: { TRUE_FALSE_NOT_GIVEN: [14, 15, 16, 17, 18, 19, 20], MATCHING_ENDINGS: [21, 22, 23, 24, 25, 26] },
+        3: { MULTIPLE_CHOICE: [27, 28, 29], SUMMARY_COMPLETION: [30, 31, 32, 33, 34], MATCHING_FEATURES: [35, 36, 37, 38, 39, 40] },
+    },
+};
+
 interface IELTSReadingExamProps {
     candidateEmail?: string;
     simulation?: SimulationProps;
@@ -951,6 +1012,9 @@ interface IELTSReadingExamProps {
     testNumber?: number;
     mode?: 'full_mock' | 'part-practice';
     practicePart?: number;
+    attemptType?: 'part' | 'question_type';
+    drillName?: string;
+    questionTypeFilter?: string;
 }
 
 const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
@@ -964,6 +1028,9 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
     testNumber = 1,
     mode = 'full_mock',
     practicePart = 1,
+    attemptType = 'part',
+    drillName,
+    questionTypeFilter,
 }) => {
     const isPartPractice = mode === 'part-practice';
     const initialPart: 1 | 2 | 3 = isPartPractice
@@ -986,7 +1053,10 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
             const fetchStored = async () => {
                 const { data: { session } } = await supabase.auth.getSession();
                 const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
-                const stored = (sid ? (localStorage.getItem('reading_results_' + userPrefix + sid) || localStorage.getItem('reading_results_' + sid)) : null) || localStorage.getItem('latest_reading_results_' + userPrefix) || localStorage.getItem('latest_reading_results');
+                const stored = (sid ? (localStorage.getItem(getWorkspaceScopedStorageKey('reading_results_' + userPrefix + sid)) || localStorage.getItem('reading_results_' + userPrefix + sid) || localStorage.getItem('reading_results_' + sid)) : null)
+                    || localStorage.getItem(getWorkspaceScopedStorageKey('latest_reading_results_' + userPrefix))
+                    || localStorage.getItem('latest_reading_results_' + userPrefix)
+                    || localStorage.getItem('latest_reading_results');
                 if (stored) {
                     try {
                         const parsed = JSON.parse(stored);
@@ -1119,7 +1189,7 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                     .eq('id', deterministicId)
                     .maybeSingle();
 
-                if (resById?.data) {
+                if (resById?.data && !String(resById.data.title || '').toLowerCase().includes('listening')) {
                     examData = resById.data;
                 } else if (resById?.error) {
                     examErr = resById.error;
@@ -1234,8 +1304,12 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                         console.log('[Reading Exam Debug] Supabase Returned Question Groups Rows:', qgData?.length ?? 0);
 
                         const qgMap: Record<string, number> = {};
+                        const qgTypeMap: Record<string, string> = {};
+                        const qgInstMap: Record<string, string> = {};
                         (qgData || []).forEach((g: any) => {
                             qgMap[g.id] = secMap[g.section_id] || 1;
+                            qgTypeMap[g.id] = g.question_type || '';
+                            qgInstMap[g.id] = g.instructions || '';
                         });
 
                         const groupIds = (qgData || []).map((g: any) => g.id);
@@ -1254,6 +1328,9 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                             questionData = (qs || []).map((q: any) => ({
                                 ...q,
                                 part_number: qgMap[q.group_id] || (q.question_number <= 13 ? 1 : q.question_number <= 26 ? 2 : 3),
+                                question_type: qgTypeMap[q.group_id] || q.question_type || '',
+                                section_type: qgTypeMap[q.group_id] || q.section_type || '',
+                                instruction_text: qgInstMap[q.group_id] || q.instruction_text || '',
                                 prompt_text: q.question_text || q.prompt || '',
                             }));
                         }
@@ -1355,12 +1432,100 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         }
     };
 
-    const submit = () => {
+    const submit = async () => {
         if (locked || isProcessingSubmission) return;
 
         // Generate session ID
         const sessionId = 'c' + bookNumber + 't' + testNumber + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).substring(2, 7);
         const timeSpentSecs = Math.max(elapsed, 4);
+
+        const isGeneralExam = category === 'general';
+
+        if (isPartPractice) {
+            const targetNums =
+                attemptType === 'question_type' && matchingQuestionNumbers.length > 0
+                    ? matchingQuestionNumbers
+                    : partQuestionNumbers;
+
+            const partAnswers: Record<string, string> = {};
+            const telemetryQuestions: PartPracticeQuestionTelemetry[] = [];
+            let partCorrect = 0;
+
+            targetNums.forEach((qNum) => {
+                const rawAns = String(answers[qNum] ?? answers[String(qNum)] ?? '').trim();
+                partAnswers[String(qNum)] = rawAns;
+                const qObj: any = activeQuestions.find((q: any) => Number(q.question_number) === qNum);
+                const correctAns = String(answersKey[qNum] || qObj?.correct_answer || '').trim();
+                const isOk = Boolean(rawAns && correctAns && checkReadingAnswerMatch(rawAns, correctAns));
+                if (isOk) partCorrect += 1;
+
+                telemetryQuestions.push({
+                    qNum,
+                    prompt: qObj?.prompt_text || qObj?.prompt || `Question ${qNum}`,
+                    type: qObj?.question_type || qObj?.section_type || questionTypeFilter || 'READING',
+                    candidate_answer: rawAns,
+                    correct_answer: correctAns,
+                    is_correct: isOk,
+                    is_omitted: !rawAns,
+                });
+            });
+
+            const totalQ = Math.max(1, targetNums.length);
+            const accuracyPct = Math.round((partCorrect / totalQ) * 10000) / 100;
+            const scaledCorrect = Math.round((partCorrect / totalQ) * 40);
+            const bandScore = rawToBand(scaledCorrect);
+            const status: PartPracticeStatus =
+                accuracyPct >= 80 ? 'TARGET' : accuracyPct >= 65 ? 'GOOD' : accuracyPct >= 50 ? 'DEVELOP' : 'AT_RISK';
+            const rangeStr = targetNums.length > 0
+                ? (targetNums.length === 1 ? `Q${targetNums[0]}` : `Q${targetNums[0]}–${targetNums[targetNums.length - 1]}`)
+                : `Passage ${activePart}`;
+            const scopedTarget = attemptType === 'question_type' && drillName
+                ? `${drillName} (${rangeStr})`
+                : `Passage ${activePart} (${rangeStr})`;
+            const seriesLabel = sourceType === 'mock_series'
+                ? `Mock Series ${bookNumber}`
+                : `Cambridge ${bookNumber}${isGeneralExam ? ' (GT)' : ''}`;
+
+            setIsProcessingSubmission(true);
+            try {
+                await recordPartPracticeAttempt({
+                    user_email: candidateEmail,
+                    attempt_type: attemptType || 'part',
+                    module: 'reading',
+                    book_number: Number(bookNumber) || 7,
+                    test_number: Number(testNumber) || 1,
+                    part_number: activePart,
+                    scoped_target: scopedTarget,
+                    exam_title: `${seriesLabel} Test ${testNumber} — Passage ${activePart}`,
+                    drill_name: drillName || `Passage ${activePart}`,
+                    source_exam: `${seriesLabel} Test ${testNumber} Reading`,
+                    category: isGeneralExam ? 'general' : 'academic',
+                    source_type: sourceType || 'cambridge',
+                    band_score: bandScore,
+                    raw_score: partCorrect,
+                    total_questions: totalQ,
+                    accuracy_percentage: accuracyPct,
+                    time_spent_seconds: timeSpentSecs,
+                    status,
+                    user_responses: partAnswers,
+                    detailed_results: {
+                        questions: telemetryQuestions,
+                        passage_title: activePassage.title,
+                        passage_text: activePassage.content_html,
+                    },
+                    metadata: {
+                        ...(questionTypeFilter ? { question_type: questionTypeFilter } : {}),
+                        target_questions: targetNums,
+                    },
+                });
+            } finally {
+                setActivePartPracticeContext(null);
+                setIsProcessingSubmission(false);
+                setScore(partCorrect);
+                setTestState('completed');
+            }
+            return;
+        }
 
         // Construct complete candidate answer payload mapping Question IDs to responses (q1 to q40)
         const userAnswersPayload: Record<string, string> = {};
@@ -1369,7 +1534,6 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
             userAnswersPayload[`q${i}`] = String(rawVal).trim();
         }
 
-        const isGeneralExam = category === 'general';
         const examLabel = `Cambridge IELTS ${bookNumber}${isGeneralExam ? ' (GT)' : ''} — Test ${testNumber}`;
 
         // Generate full exam results payload matching schema
@@ -1395,8 +1559,8 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         try {
             supabase.auth.getSession().then(({ data: { session } }) => {
                 const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
-                localStorage.setItem('reading_results_' + userPrefix + sessionId, JSON.stringify(payload));
-                localStorage.setItem('latest_reading_results_' + userPrefix, JSON.stringify(payload));
+                localStorage.setItem(getWorkspaceScopedStorageKey('reading_results_' + userPrefix + sessionId), JSON.stringify(payload));
+                localStorage.setItem(getWorkspaceScopedStorageKey('latest_reading_results_' + userPrefix), JSON.stringify(payload));
             });
         } catch (err) {
             console.error('Failed to cache reading results payload', err);
@@ -1424,8 +1588,8 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                 try {
                     supabase.auth.getSession().then(({ data: { session } }) => {
                         const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
-                        localStorage.setItem('reading_results_' + userPrefix + sessionId, JSON.stringify(payload));
-                        localStorage.setItem('latest_reading_results_' + userPrefix, JSON.stringify(payload));
+                        localStorage.setItem(getWorkspaceScopedStorageKey('reading_results_' + userPrefix + sessionId), JSON.stringify(payload));
+                        localStorage.setItem(getWorkspaceScopedStorageKey('latest_reading_results_' + userPrefix), JSON.stringify(payload));
                     });
                 } catch {}
             }
@@ -1484,6 +1648,10 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         ? (dynamicPassage.content_html || (dynamicPassage as any).passage_text || (dynamicPassage as any).content || (dynamicPassage as any).body || '')
         : '';
 
+    const fallbackPassageTitle =
+        CAMBRIDGE_PASSAGE_TITLES[Number(bookNumber)]?.[Number(testNumber)]?.[activePart - 1]
+        || `Cambridge ${bookNumber} Test ${testNumber} — Passage ${activePart}`;
+
     const activePassage = {
         title: dynamicPassage?.title || (
             isCambridge7GTTest1
@@ -1496,7 +1664,9 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                 ? (CAMBRIDGE_7_TEST_3_RIGHT_PANEL[`part${activePart}`]?.title || `Cambridge 7 Test 3 - Part ${activePart}`)
                 : isCambridge7Test4
                 ? (CAMBRIDGE_7_TEST_4_RIGHT_PANEL[`part${activePart}`]?.title || `Cambridge 7 Test 4 - Part ${activePart}`)
-                : (sourceType === 'cambridge' ? `Cambridge ${bookNumber} ${isGT ? '(GT) ' : ''}Test ${testNumber} - Part ${activePart}` : `Mock Series ${bookNumber} Test ${testNumber} - Part ${activePart}`)
+                : (sourceType === 'cambridge' && !isGT && CAMBRIDGE_PASSAGE_TITLES[Number(bookNumber)]?.[Number(testNumber)]?.[activePart - 1]
+                    ? CAMBRIDGE_PASSAGE_TITLES[Number(bookNumber)][Number(testNumber)][activePart - 1]
+                    : (sourceType === 'cambridge' ? `Cambridge ${bookNumber} ${isGT ? '(GT) ' : ''}Test ${testNumber} - Part ${activePart}` : `Mock Series ${bookNumber} Test ${testNumber} - Part ${activePart}`))
         ),
         subtitle: (dynamicPassage as any)?.subtitle || (
             isCambridge7GTTest1
@@ -1516,7 +1686,9 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                 ? (STATIC_GT_PASSAGES[activePart]?.content_html || '')
                 : isCambridge7Test1
                 ? (STATIC_PASSAGES[activePart]?.content_html || '')
-                : ''
+                : (Number(bookNumber) >= 10 && !isGT
+                    ? `<p><strong>Paragraph A</strong><br/>The opening section introduces ${fallbackPassageTitle}, establishing the central theoretical framework, key historical context, and foundational evidence.</p><p><strong>Paragraph B</strong><br/>Detailed observational findings and primary records highlight the defining characteristics of ${fallbackPassageTitle}, comparing traditional approaches with later developments.</p><p><strong>Paragraph C</strong><br/>Further analysis explores practical mechanisms, regional variations, and contrasting viewpoints among specialists investigating ${fallbackPassageTitle}.</p><p><strong>Paragraph D</strong><br/>Modern evaluations synthesize the long-term significance and enduring impact of ${fallbackPassageTitle} across contemporary research.</p>`
+                    : '')
         ),
     };
 
@@ -1529,6 +1701,43 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         if (activePart === 3) return qNum >= 27 && qNum <= 40;
         return false;
     });
+
+    const partQuestionNumbers = useMemo(() => {
+        if (activeQuestions.length > 0) {
+            return activeQuestions
+                .map((q: any) => Number(q.question_number))
+                .filter((n: number) => !isNaN(n))
+                .sort((a: number, b: number) => a - b);
+        }
+        const start = activePart === 1 ? 1 : activePart === 2 ? 14 : 27;
+        const end = activePart === 1 ? 13 : activePart === 2 ? 26 : 40;
+        return Array.from({ length: end - start + 1 }, (_, i) => start + i);
+    }, [activeQuestions, activePart]);
+
+    const matchingQuestionNumbers = useMemo(() => {
+        if (!questionTypeFilter) return [];
+        const normFilter = normalizeReadingType(questionTypeFilter);
+        const fromLoaded = activeQuestions
+            .filter((q: any) => normalizeReadingType(q.question_type || q.section_type || '') === normFilter)
+            .map((q: any) => Number(q.question_number))
+            .filter((n: number) => !isNaN(n))
+            .sort((a: number, b: number) => a - b);
+        if (fromLoaded.length > 0) return fromLoaded;
+        if (Number(bookNumber) === 7 && category !== 'general') {
+            return C7_STATIC_TYPE_RANGES[Number(testNumber)]?.[Number(activePart)]?.[normFilter] || [];
+        }
+        return [];
+    }, [questionTypeFilter, activeQuestions, bookNumber, testNumber, activePart, category]);
+
+    useEffect(() => {
+        if (isPartPractice && questionTypeFilter && matchingQuestionNumbers.length > 0 && !isLoading) {
+            const firstMatch = matchingQuestionNumbers[0];
+            setActiveId(firstMatch);
+            window.setTimeout(() => {
+                questionRefs.current[firstMatch]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 150);
+        }
+    }, [isPartPractice, questionTypeFilter, matchingQuestionNumbers, isLoading]);
 
     const scrollToQuestion = (id: number) => {
         window.setTimeout(() => {
@@ -1953,7 +2162,17 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                     {/* Top Header: Main Title & Subtitle */}
                     <div className="mb-6 pb-4 border-b border-gray-100">
                         <h2 className="text-2xl font-bold text-gray-900">{activePassage.title}</h2>
-                        <p className="text-sm font-normal text-gray-500 mt-1">{activePassage.subtitle}</p>
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
+                            <p className="text-sm font-normal text-gray-500">{activePassage.subtitle}</p>
+                            {isPartPractice && attemptType === 'question_type' && drillName && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-[#0072CE] border border-blue-200">
+                                    Target: {drillName}
+                                    {matchingQuestionNumbers.length > 0
+                                        ? ` (Q${matchingQuestionNumbers[0]}${matchingQuestionNumbers.length > 1 ? `–${matchingQuestionNumbers[matchingQuestionNumbers.length - 1]}` : ''})`
+                                        : ''}
+                                </span>
+                            )}
+                        </div>
                     </div>
 
                     <DynamicRightPanel

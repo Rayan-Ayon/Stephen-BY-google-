@@ -1,26 +1,41 @@
 import os
 import logging
+from pathlib import Path
 from typing import List
 from openai import OpenAI
 from dotenv import load_dotenv
 
+_backend_env = Path(__file__).resolve().parent.parent.parent / ".env"
+if _backend_env.is_file():
+    load_dotenv(_backend_env)
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-SILICONFLOW_API_KEY = os.getenv("SILICONFLOW_API_KEY")
 SILICONFLOW_EMBEDDING_MODEL = os.getenv("SILICONFLOW_EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-8B")
 
-if not SILICONFLOW_API_KEY:
-    raise ValueError(
-        "SILICONFLOW_API_KEY is not set in environment variables. "
-        "Please add SILICONFLOW_API_KEY to your .env file."
+_client: OpenAI | None = None
+
+if not os.getenv("SILICONFLOW_API_KEY"):
+    logger.warning(
+        "SILICONFLOW_API_KEY is not set. SiliconFlow embedding calls will fail until configured."
     )
 
-client = OpenAI(
-    api_key=SILICONFLOW_API_KEY,
-    base_url="https://api.siliconflow.com/v1"
-)
+
+def _get_client() -> OpenAI:
+    global _client
+    if _client is None:
+        api_key = os.getenv("SILICONFLOW_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "SILICONFLOW_API_KEY is not set in environment variables. "
+                "Please add SILICONFLOW_API_KEY to your .env file."
+            )
+        _client = OpenAI(
+            api_key=api_key,
+            base_url="https://api.siliconflow.com/v1",
+        )
+    return _client
 
 
 def get_embedding(text: str) -> List[float]:
@@ -42,7 +57,7 @@ def get_embedding(text: str) -> List[float]:
     try:
         logger.info(f"Generating embedding with model: {SILICONFLOW_EMBEDDING_MODEL}")
         
-        response = client.embeddings.create(
+        response = _get_client().embeddings.create(
             model=SILICONFLOW_EMBEDDING_MODEL,
             input=text
         )
@@ -80,7 +95,7 @@ def get_embeddings_batch(texts: List[str]) -> List[List[float]]:
     try:
         logger.info(f"Generating embeddings for {len(valid_texts)} texts")
         
-        response = client.embeddings.create(
+        response = _get_client().embeddings.create(
             model=SILICONFLOW_EMBEDDING_MODEL,
             input=valid_texts
         )

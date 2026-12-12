@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/supabaseClient';
+import { API_BASE_URL } from '@/src/config/api';
+import { WORKSPACES_UPDATED_EVENT } from '@/workspaceContext';
 import {
   ChatMessage as ApiChatMessage,
   sendChatMessage,
@@ -91,19 +93,26 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
   // Load user conversation sessions from backend and/or Supabase
   const loadSessions = useCallback(async () => {
     let resolvedEmail = userEmail;
-    if (!resolvedEmail) {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
+    let hasToken = false;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      hasToken = Boolean(session?.access_token);
+      if (!resolvedEmail) {
         resolvedEmail = session?.user?.email || '';
-      } catch (e) {
-        // ignore
       }
+    } catch (e) {
+      // ignore
+    }
+
+    if (!hasToken) {
+      setSessions([]);
+      return;
     }
 
     try {
-      // 1. Fetch from backend advisor conversations API
+      // 1. Fetch from backend advisor conversations API (auth token attached in chatbotService)
       const backendSummaries = await fetchConversations(resolvedEmail);
-      if (backendSummaries && backendSummaries.length > 0) {
+      if (backendSummaries) {
         setSessions(
           backendSummaries.map((s) => ({
             id: s.conversation_id,
@@ -117,34 +126,26 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
     } catch (backendErr) {
       console.warn('[RAYAN_CHAT] Backend fetchConversations notice:', backendErr);
     }
-
-    // 2. Supabase fallback if backend table is empty or offline
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user?.id) {
-        const { data } = await (supabase as any)
-          .from('chat_sessions')
-          .select('id, title, updated_at')
-          .eq('user_id', session.user.id)
-          .order('updated_at', { ascending: false });
-
-        if (data && data.length > 0) {
-          setSessions(
-            data.map((item: any) => ({
-              id: item.id,
-              title: item.title || 'Conversation',
-              updated_at: item.updated_at,
-            }))
-          );
-        }
-      }
-    } catch (supabaseErr) {
-      // Table might not exist in Supabase, which is expected
-    }
   }, [userEmail]);
 
   useEffect(() => {
     loadSessions();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user?.email) {
+        setUserEmail(session.user.email);
+      }
+      loadSessions();
+    });
+    const onWorkspaceChanged = () => {
+      setMessages([]);
+      setCurrentSessionId(null);
+      loadSessions();
+    };
+    window.addEventListener(WORKSPACES_UPDATED_EVENT, onWorkspaceChanged);
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener(WORKSPACES_UPDATED_EVENT, onWorkspaceChanged);
+    };
   }, [loadSessions]);
 
   const sendMessage = async (userText: string) => {
@@ -212,8 +213,7 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
 
       // Attempt secondary generic `/api/chat/message` fallback if available
       try {
-        const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-        const response = await fetch(`${API_BASE}/api/chat/message`, {
+        const response = await fetch(`${API_BASE_URL}/api/chat/message`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -288,33 +288,7 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
         return;
       }
     } catch (err) {
-      console.warn('[RAYAN_CHAT] fetchConversationDetails failed, trying Supabase fallback:', err);
-    }
-
-    // 2. Supabase fallback
-    try {
-      const { data } = await (supabase as any)
-        .from('chat_messages')
-        .select('*')
-        .eq('session_id', sessionId)
-        .order('created_at', { ascending: true });
-
-      if (data && data.length > 0) {
-        setMessages(
-          data.map((m: any) => ({
-            id: m.id,
-            role: m.role === 'assistant' || m.role === 'model' ? 'assistant' : 'user',
-            content: m.content,
-            timestamp: new Date(m.created_at).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            citations: extractCitations(m.content || ''),
-          }))
-        );
-      }
-    } catch (err) {
-      console.warn('[RAYAN_CHAT] Supabase chat_messages fallback error:', err);
+      console.warn('[RAYAN_CHAT] fetchConversationDetails failed:', err);
     } finally {
       setIsLoading(false);
     }
@@ -325,12 +299,6 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
       await deleteConversation(sessionId);
     } catch (err) {
       console.warn('[RAYAN_CHAT] Backend delete error:', err);
-    }
-
-    try {
-      await (supabase as any).from('chat_sessions').delete().eq('id', sessionId);
-    } catch (e) {
-      // ignore
     }
 
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));

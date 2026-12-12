@@ -464,7 +464,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center space-x-3">
           <ThemeToggle theme={theme} toggleTheme={toggleTheme} />
 
-          {/* Dedicated Institution B2B Login Button */}
+          {/* Dedicated Institution B2B Login & Request Buttons */}
+          <button
+            onClick={() => navigateTo('/request-workspace')}
+            className="hidden lg:inline-flex bg-rose-600/10 border border-rose-500/40 hover:bg-rose-600/20 text-rose-300 hover:text-white px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer"
+          >
+            Request Enterprise Workspace
+          </button>
           <button
             onClick={() => handleInstitutionClick()}
             className="hidden sm:inline-flex bg-[#15181E] border border-[#222732] hover:border-rose-500/50 text-slate-200 hover:text-white px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer shadow-sm"

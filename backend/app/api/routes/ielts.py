@@ -1,11 +1,19 @@
 import json
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Depends, Header, Query
 from google.genai import errors as genai_errors
-from app.schemas.ielts import EvaluationRequest, EvaluationResponse
+from app.schemas.ielts import EvaluationRequest, EvaluationResponse, TextbookCitation
 from app.services.llm_service import generate_json
+from app.services.rag_service import get_all_rules, get_books_summary, match_essay_citations
+from app.services.org_quota_service import (
+    apply_workspace_filter,
+    enforce_and_consume_org_ai_credit,
+    resolve_workspace_scope,
+)
 from app.services.supabase_service import get_supabase
 from app.core.auth import get_current_user, AuthUser
+from app.core.rate_limit import rate_limit_ai
 from app.core.config import GEMINI_API_KEY
 
 logger = logging.getLogger(__name__)
@@ -295,14 +303,27 @@ def _extract_criterion_score(crit, *keys) -> float:
     return 0.0
 
 
-@router.post("/ielts/evaluate")
+@router.post("/ielts/evaluate", dependencies=[Depends(rate_limit_ai("ielts_evaluate", limit=30, window_seconds=60))])
 async def evaluate_writing(
     request: EvaluationRequest,
     user: AuthUser = Depends(get_current_user),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ) -> EvaluationResponse:
     """Evaluate IELTS writing tasks using deterministic Cambridge rules and Gemini."""
     if not request.task1Response and not request.task2Response:
         raise HTTPException(status_code=400, detail="At least one task response is required")
+
+    enforce_and_consume_org_ai_credit(
+        get_supabase(),
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=request.workspace_scope or x_workspace_scope,
+        org_id=request.org_id or x_org_id,
+        submission_table="writing_submissions" if request.submissionId else None,
+        submission_id=request.submissionId,
+        amount=1,
+    )
 
     t1_wc = len(request.task1Response.strip().split()) if request.task1Response else 0
     t2_wc = len(request.task2Response.strip().split()) if request.task2Response else 0
@@ -382,9 +403,42 @@ async def evaluate_writing(
         if task1_eval:
             _round_task_criteria(task1_eval.criteria)
             task1_eval.band = _round_to_half(task1_eval.band)
+            t1_cits = match_essay_citations(
+                request.task1Response or "",
+                task_type="task1",
+                criteria=task1_eval.criteria,
+                grammar_corrections=[c.model_dump() for c in task1_eval.grammarCorrections],
+                improvements=task1_eval.improvements,
+                limit=4,
+            )
+            task1_eval.textbook_citations = [TextbookCitation(**c) for c in t1_cits]
+            if isinstance(t1_raw, dict):
+                t1_raw["textbook_citations"] = t1_cits
         if task2_eval:
             _round_task_criteria(task2_eval.criteria)
             task2_eval.band = _round_to_half(task2_eval.band)
+            t2_cits = match_essay_citations(
+                request.task2Response or "",
+                task_type="task2",
+                criteria=task2_eval.criteria,
+                grammar_corrections=[c.model_dump() for c in task2_eval.grammarCorrections],
+                improvements=task2_eval.improvements,
+                limit=4,
+            )
+            task2_eval.textbook_citations = [TextbookCitation(**c) for c in t2_cits]
+            if isinstance(t2_raw, dict):
+                t2_raw["textbook_citations"] = t2_cits
+
+        # Deduplicate combined textbook citations across submitted tasks
+        combined_citations: list[TextbookCitation] = []
+        seen_cit_ids: set[str] = set()
+        for task_ev in (task2_eval, task1_eval):
+            if task_ev and task_ev.textbook_citations:
+                for cit in task_ev.textbook_citations:
+                    key = cit.id or f"{cit.book_title}:{cit.page}"
+                    if key not in seen_cit_ids:
+                        seen_cit_ids.add(key)
+                        combined_citations.append(cit)
 
         # Enforce official Cambridge 1:2 double-weighting rule
         if task1_eval and task2_eval:
@@ -400,12 +454,14 @@ async def evaluate_writing(
             overallBand=overall_band,
             task1=task1_eval,
             task2=task2_eval,
+            textbook_citations=combined_citations,
         )
 
         data = {
             "overallBand": overall_band,
             "task1": t1_raw,
             "task2": t2_raw,
+            "textbook_citations": [c.model_dump() for c in combined_citations],
         }
 
         # ── Persist evaluation to Supabase (server-side, bypasses RLS) ──
@@ -569,16 +625,31 @@ def _parse_task_eval(data: dict | None, task_type: str = "task2"):
 
 @router.get("/user/diagnostic-summary")
 @router.get("/ielts/user/diagnostic-summary")
-async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)):
-    """Fetch aggregated performance statistics strictly for the authenticated user across all 5 modules."""
+async def get_user_diagnostic_summary(
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
+):
+    """Fetch aggregated performance statistics strictly for the authenticated user & active workspace."""
     db = get_supabase()
     uid = user.user_id
+    scope, resolved_org_id = resolve_workspace_scope(
+        db,
+        user_id=uid,
+        user_email=user.email,
+        workspace_scope=workspace_scope or x_workspace_scope,
+        org_id=org_id or x_org_id,
+    )
 
     # 1. Full Mock Attempts (exam_attempts)
     try:
-        mocks = db.table("exam_attempts") \
-            .select("id, module, band_score, correct_count, total_questions, time_spent_seconds, title, answers_payload, created_at") \
-            .eq("user_id", uid).order("created_at", desc=True).limit(10).execute()
+        mq = db.table("exam_attempts").select(
+            "id, module, band_score, correct_count, total_questions, time_spent_seconds, title, answers_payload, created_at"
+        ).eq("user_id", uid)
+        mq = apply_workspace_filter(mq, scope, resolved_org_id)
+        mocks = mq.order("created_at", desc=True).limit(10).execute()
         mocks_data = mocks.data or []
     except Exception as e:
         logger.warning(f"[DIAGNOSTIC_SUMMARY] Failed to query exam_attempts: {e}")
@@ -586,9 +657,11 @@ async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)
 
     # 2. Part Practice Attempts (part_practice_attempts)
     try:
-        drills = db.table("part_practice_attempts") \
-            .select("id, module, part_number, scoped_target, exam_title, band_score, user_responses, detailed_results, created_at") \
-            .eq("user_id", uid).order("created_at", desc=True).limit(10).execute()
+        dq = db.table("part_practice_attempts").select(
+            "id, module, part_number, scoped_target, exam_title, band_score, user_responses, detailed_results, created_at"
+        ).eq("user_id", uid)
+        dq = apply_workspace_filter(dq, scope, resolved_org_id)
+        drills = dq.order("created_at", desc=True).limit(10).execute()
         drills_data = drills.data or []
     except Exception as e:
         logger.warning(f"[DIAGNOSTIC_SUMMARY] Failed to query part_practice_attempts: {e}")
@@ -596,9 +669,9 @@ async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)
 
     # 3. Writing Submissions (writing_submissions)
     try:
-        writing = db.table("writing_submissions") \
-            .select("*") \
-            .eq("user_id", uid).order("created_at", desc=True).limit(5).execute()
+        wq = db.table("writing_submissions").select("*").eq("user_id", uid)
+        wq = apply_workspace_filter(wq, scope, resolved_org_id)
+        writing = wq.order("created_at", desc=True).limit(5).execute()
         writing_data = writing.data or []
     except Exception as e:
         logger.warning(f"[DIAGNOSTIC_SUMMARY] Failed to query writing_submissions: {e}")
@@ -606,9 +679,11 @@ async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)
 
     # 4. Speaking Submissions & Partner Transcripts (speaking_submissions)
     try:
-        speaking = db.table("speaking_submissions") \
-            .select("id, overall_band, fluency_score, lexical_score, grammar_score, pronunciation_score, transcript, raw_json_feedback, created_at") \
-            .eq("user_id", uid).order("created_at", desc=True).limit(5).execute()
+        sq = db.table("speaking_submissions").select(
+            "id, overall_band, fluency_score, lexical_score, grammar_score, pronunciation_score, transcript, raw_json_feedback, created_at"
+        ).eq("user_id", uid)
+        sq = apply_workspace_filter(sq, scope, resolved_org_id)
+        speaking = sq.order("created_at", desc=True).limit(5).execute()
         speaking_data = speaking.data or []
     except Exception as e:
         logger.warning(f"[DIAGNOSTIC_SUMMARY] Failed to query speaking_submissions: {e}")
@@ -616,9 +691,11 @@ async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)
 
     # 5. AI Rewriter History (rewriter_history)
     try:
-        rewrites = db.table("rewriter_history") \
-            .select("id, task_type, target_band, original_text, rewritten_text, criteria_scores, created_at") \
-            .eq("user_id", uid).order("created_at", desc=True).limit(5).execute()
+        rq = db.table("rewriter_history").select(
+            "id, task_type, target_band, original_text, rewritten_text, criteria_scores, created_at"
+        ).eq("user_id", uid)
+        rq = apply_workspace_filter(rq, scope, resolved_org_id)
+        rewrites = rq.order("created_at", desc=True).limit(5).execute()
         rewrites_data = rewrites.data or []
     except Exception as e:
         logger.warning(f"[DIAGNOSTIC_SUMMARY] Failed to query rewriter_history: {e}")
@@ -636,6 +713,21 @@ async def get_user_diagnostic_summary(user: AuthUser = Depends(get_current_user)
         "recent_attempts": mocks_data,
         "recent_writing": writing_data,
         "recent_speaking": speaking_data,
+    }
+
+
+@router.get("/ielts/textbook-rules")
+async def list_textbook_rules(
+    q: str | None = None,
+    category: str | None = None,
+):
+    """Return indexed IELTS textbook rules and grouped books for RAG citation & Knowledge Base UI."""
+    rules = get_all_rules(search=q, category=category)
+    books = get_books_summary()
+    return {
+        "rules": rules,
+        "books": books,
+        "total": len(rules),
     }
 
 

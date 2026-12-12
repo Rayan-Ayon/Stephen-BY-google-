@@ -1,11 +1,18 @@
 import os
 import logging
+from pathlib import Path
 from typing import Optional
 import jwt
 from jwt import PyJWKClient
+from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
+
+_backend_env = Path(__file__).resolve().parent.parent.parent / ".env"
+if _backend_env.is_file():
+    load_dotenv(_backend_env)
+load_dotenv()
 
 logger = logging.getLogger(__name__)
 
@@ -17,10 +24,27 @@ JWKS_URL = f"{SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json" if SUPABA
 
 jwks_client = PyJWKClient(JWKS_URL) if JWKS_URL else None
 
+if not SUPABASE_URL and not SUPABASE_JWT_SECRET:
+    logger.error(
+        "[AUTH] Neither SUPABASE_URL nor SUPABASE_JWT_SECRET is set. "
+        "Protected endpoints will reject tokens until configured."
+    )
+
 
 class AuthUser(BaseModel):
     user_id: str
     email: str = ""
+
+
+def _get_jwks_client() -> Optional[PyJWKClient]:
+    global jwks_client, SUPABASE_URL, JWKS_URL
+    if jwks_client is None:
+        url = os.getenv("SUPABASE_URL", "").strip()
+        if url:
+            SUPABASE_URL = url
+            JWKS_URL = f"{url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+            jwks_client = PyJWKClient(JWKS_URL)
+    return jwks_client
 
 
 def decode_supabase_jwt(token: str) -> AuthUser:
@@ -36,9 +60,11 @@ def decode_supabase_jwt(token: str) -> AuthUser:
     try:
         unverified_header = jwt.get_unverified_header(token)
         alg = unverified_header.get("alg", "HS256")
+        active_jwks = _get_jwks_client()
+        jwt_secret = os.getenv("SUPABASE_JWT_SECRET", "") or SUPABASE_JWT_SECRET
 
-        if alg == "ES256" and jwks_client:
-            signing_key = jwks_client.get_signing_key_from_jwt(token)
+        if alg == "ES256" and active_jwks:
+            signing_key = active_jwks.get_signing_key_from_jwt(token)
             payload = jwt.decode(
                 token,
                 signing_key.key,
@@ -46,21 +72,23 @@ def decode_supabase_jwt(token: str) -> AuthUser:
                 audience="authenticated",
                 options={"verify_signature": True, "verify_exp": True, "verify_aud": True},
             )
-        elif SUPABASE_JWT_SECRET:
+        elif jwt_secret:
             payload = jwt.decode(
                 token,
-                SUPABASE_JWT_SECRET,
+                jwt_secret,
                 algorithms=["HS256"],
                 audience="authenticated",
                 options={"verify_signature": True, "verify_exp": True, "verify_aud": True},
             )
         else:
-            # Fallback with verification of expiration and audience if no secret/JWKS
-            logger.warning("[AUTH] Neither JWKS nor SUPABASE_JWT_SECRET configured for signature verification")
-            payload = jwt.decode(
-                token,
-                options={"verify_signature": False, "verify_exp": True, "verify_aud": True},
-                audience="authenticated",
+            logger.error(
+                "[AUTH] Cannot verify JWT (alg=%s): missing SUPABASE_URL (JWKS) and SUPABASE_JWT_SECRET",
+                alg,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication verification unavailable: missing Supabase JWT config",
+                headers={"WWW-Authenticate": "Bearer"},
             )
 
         user_id = payload.get("sub")

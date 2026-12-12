@@ -1,9 +1,12 @@
 import React from 'react';
+import { supabase } from '@/lib/supabaseClient';
 import {
     readAttempts,
+    persistAttempts,
     clearAttempts,
+    transformExamAttemptRow,
+    buildSegments,
     skillLabels,
-    skillDotColors,
     BUNDLES,
     DIAGNOSTIC_SUBSKILLS,
     MISTAKE_TOKENS,
@@ -12,8 +15,15 @@ import {
     type IeltsAttempt,
     type IeltsSkill,
     type IeltsBundleId,
+    type DiagnosticSubSkill,
+    type MistakeToken,
 } from './ieltsShared';
 import IELTSAnalysisView from './IELTSAnalysisView';
+import {
+    applySupabaseWorkspaceFilter,
+    useWorkspace,
+    WORKSPACES_UPDATED_EVENT,
+} from '@/workspaceContext';
 
 const SKILLS: IeltsSkill[] = ['listening', 'reading', 'writing', 'speaking'];
 const TARGET_BAND = 7.5;
@@ -39,18 +49,340 @@ const TOKEN_TYPE_COLOR: Record<string, string> = {
 
 const formatMins = (m?: number) => (m != null ? `${m}m` : '—');
 interface IELTSDashboardProps {
+    userEmail?: string;
     onNavigate?: (view: string) => void;
 }
 
-const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
-    const [attempts, setAttempts] = React.useState<IeltsAttempt[]>(readAttempts);
-    const [viewMode, setViewMode] = React.useState<'dashboard' | 'command_deck'>('dashboard');
+type DashboardAttempt = IeltsAttempt & {
+    createdAtMs?: number;
+    mistakeTokens?: { token: string; type: 'grammar' | 'vocab' | 'logic' }[];
+    subSkillNotes?: { skill: IeltsSkill; subSkill: string; accuracyPct: number; note: string }[];
+};
+
+const VALID_SKILLS = new Set<IeltsSkill>(['listening', 'reading', 'writing', 'speaking']);
+const normalizeSkill = (raw?: string): IeltsSkill => {
+    const s = (raw || '').toLowerCase() as IeltsSkill;
+    return VALID_SKILLS.has(s) ? s : 'reading';
+};
+
+const BUNDLE_LABEL_MAP: Record<string, string> = {
+    sprint: 'Diagnostic Sprint',
+    express: 'Express Output',
+    mock: 'Full Cambridge Mock',
+};
+
+const parseCreatedMs = (iso?: string, fallbackDate?: string, fallbackId?: number | string): number => {
+    if (iso) {
+        const ms = Date.parse(iso);
+        if (!isNaN(ms)) return ms;
+    }
+    if (fallbackDate) {
+        const ms = Date.parse(fallbackDate);
+        if (!isNaN(ms)) return ms;
+    }
+    const num = Number(fallbackId);
+    return Number.isFinite(num) && num > 1000000000 ? num : 0;
+};
+
+const formatDateLabel = (iso?: string): string =>
+    new Date(iso || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, onNavigate }) => {
+    const { activeWorkspace } = useWorkspace();
+    const [attempts, setAttempts] = React.useState<DashboardAttempt[]>(() =>
+        readAttempts().map((a) => ({ ...a, createdAtMs: parseCreatedMs(undefined, a.date, a.id) }))
+    );
+    const [activeUserId, setActiveUserId] = React.useState<string | undefined>(undefined);
+
+    const loadAllReports = React.useCallback(async () => {
+        const localBase = readAttempts();
+        let userId: string | undefined;
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            userId = session?.user?.id;
+            setActiveUserId(userId);
+        } catch {
+            // fallback to local only
+        }
+
+        const localScoped = userId ? readAttempts(userId) : [];
+        const localCombinedMap = new Map<string, DashboardAttempt>();
+        [...localScoped, ...localBase].forEach((a) => {
+            const key = String(a.id);
+            if (!localCombinedMap.has(key)) {
+                localCombinedMap.set(key, {
+                    ...a,
+                    createdAtMs: parseCreatedMs(undefined, a.date, a.id),
+                });
+            }
+        });
+
+        if (!userId) {
+            setAttempts(Array.from(localCombinedMap.values()));
+            return;
+        }
+
+        const [examRes, partRes, writingRes, speakingRes] = await Promise.allSettled([
+            applySupabaseWorkspaceFilter(
+                (supabase as any)
+                    .from('exam_attempts')
+                    .select('*')
+                    .eq('user_id', userId)
+            )
+                .order('created_at', { ascending: false })
+                .limit(100),
+            applySupabaseWorkspaceFilter(
+                (supabase as any)
+                    .from('part_practice_attempts')
+                    .select('*')
+                    .eq('user_id', userId)
+            )
+                .order('created_at', { ascending: false })
+                .limit(100),
+            applySupabaseWorkspaceFilter(
+                (supabase as any)
+                    .from('writing_submissions')
+                    .select('*')
+                    .eq('user_id', userId)
+            )
+                .order('created_at', { ascending: false })
+                .limit(100),
+            applySupabaseWorkspaceFilter(
+                (supabase as any)
+                    .from('speaking_submissions')
+                    .select('*')
+                    .eq('user_id', userId)
+            )
+                .order('created_at', { ascending: false })
+                .limit(100),
+        ]);
+
+        const dbRows: DashboardAttempt[] = [];
+
+        if (examRes.status === 'fulfilled' && Array.isArray(examRes.value?.data)) {
+            for (const row of examRes.value.data) {
+                const base = transformExamAttemptRow(row, normalizeSkill(row.module));
+                const skill = normalizeSkill(row.module);
+                const bundleKey = String(row.answers_payload?.bundle || row.test_id || '').toLowerCase();
+                const matchedBundle = Object.keys(BUNDLE_LABEL_MAP).find((k) => bundleKey.includes(k));
+                const totalQ = Number(row.total_questions || 0);
+                const correctQ = Number(row.correct_count || 0);
+                const criteria: { label: string; band: number }[] | undefined = Array.isArray(row.answers_payload?.evaluation?.criteria)
+                    ? row.answers_payload.evaluation.criteria
+                        .filter((c: any) => c && (c.label || c.name) && c.band != null)
+                        .map((c: any) => ({ label: String(c.label || c.name), band: Number(c.band) }))
+                    : undefined;
+
+                dbRows.push({
+                    ...base,
+                    skill,
+                    module: skill,
+                    bundle: row.answers_payload?.bundle_label || (matchedBundle ? BUNDLE_LABEL_MAP[matchedBundle] : base.bundle),
+                    criteria,
+                    createdAtMs: parseCreatedMs(row.created_at, base.date, row.id),
+                    subSkillNotes: totalQ > 0 ? [{
+                        skill,
+                        subSkill: `${skillLabels[skill]} Accuracy`,
+                        accuracyPct: Math.round((correctQ / totalQ) * 100),
+                        note: `${correctQ}/${totalQ} correct in ${base.title || skillLabels[skill]}`,
+                    }] : undefined,
+                });
+            }
+        }
+
+        if (partRes.status === 'fulfilled' && Array.isArray(partRes.value?.data)) {
+            for (const row of partRes.value.data) {
+                const skill = normalizeSkill(row.module);
+                const details = row.detailed_results || {};
+                const criteria: { label: string; band: number }[] = [];
+                if (Array.isArray(details.criteria)) {
+                    for (const c of details.criteria) {
+                        if (c?.label && (c.score != null || c.band != null)) {
+                            criteria.push({ label: String(c.label), band: Number(c.score ?? c.band) });
+                        }
+                    }
+                } else if (details.four_pillars && typeof details.four_pillars === 'object') {
+                    const p = details.four_pillars;
+                    if (p.ta != null) criteria.push({ label: 'Task Achievement', band: Number(p.ta) });
+                    if (p.cc != null) criteria.push({ label: 'Coherence & Cohesion', band: Number(p.cc) });
+                    if (p.lr != null) criteria.push({ label: 'Lexical Resource', band: Number(p.lr) });
+                    if (p.gra != null) criteria.push({ label: 'Grammar Accuracy', band: Number(p.gra) });
+                    if (p.fc != null) criteria.push({ label: 'Fluency & Coherence', band: Number(p.fc) });
+                    if (p.pr != null) criteria.push({ label: 'Pronunciation', band: Number(p.pr) });
+                }
+
+                const mistakeTokens: { token: string; type: 'grammar' | 'vocab' | 'logic' }[] = [];
+                if (Array.isArray(details.highlights)) {
+                    for (const h of details.highlights) {
+                        if (h?.text && (h.type === 'grammar' || h.type === 'vocab')) {
+                            mistakeTokens.push({ token: `"${String(h.text).slice(0, 32)}"`, type: h.type });
+                        }
+                    }
+                }
+
+                const totalQ = Number(row.total_questions || 0);
+                const rawQ = Number(row.raw_score || 0);
+                const accPct = row.accuracy_percentage != null
+                    ? Number(row.accuracy_percentage)
+                    : (totalQ > 0 ? Math.round((rawQ / totalQ) * 100) : Math.round((Number(row.band_score || 0) / 9) * 100));
+
+                dbRows.push({
+                    id: `part-${row.id}`,
+                    skill,
+                    module: skill,
+                    band: Number(row.band_score || 0),
+                    score: totalQ > 0 ? rawQ : undefined,
+                    book_number: row.book_number ? Number(row.book_number) : undefined,
+                    test_number: row.test_number ? Number(row.test_number) : undefined,
+                    is_general: row.category === 'general',
+                    title: row.exam_title || row.scoped_target || `${skillLabels[skill]} Drill`,
+                    date: formatDateLabel(row.created_at),
+                    timeSpent: row.time_spent_seconds ? Math.max(1, Math.round(row.time_spent_seconds / 60)) : undefined,
+                    criteria: criteria.length > 0 ? criteria : undefined,
+                    createdAtMs: parseCreatedMs(row.created_at, undefined, row.id),
+                    mistakeTokens: mistakeTokens.length > 0 ? mistakeTokens : undefined,
+                    subSkillNotes: [{
+                        skill,
+                        subSkill: row.scoped_target || `Part ${row.part_number || 1}`,
+                        accuracyPct: Math.max(0, Math.min(100, accPct)),
+                        note: totalQ > 0
+                            ? `${rawQ}/${totalQ} correct in ${row.scoped_target || 'Practice Drill'}`
+                            : `Band ${Number(row.band_score || 0).toFixed(1)} in ${row.scoped_target || 'Practice Drill'}`,
+                    }],
+                });
+            }
+        }
+
+        if (writingRes.status === 'fulfilled' && Array.isArray(writingRes.value?.data)) {
+            for (const row of writingRes.value.data) {
+                const ev = row.evaluation || {};
+                const criteria: { label: string; band: number }[] = [];
+                if (Array.isArray(ev.criteria)) {
+                    for (const c of ev.criteria) {
+                        const b = c?.band ?? c?.score;
+                        if (b != null) criteria.push({ label: String(c.name || c.label || c.code || 'Criterion'), band: Number(b) });
+                    }
+                } else if (ev.criteria_scores && typeof ev.criteria_scores === 'object') {
+                    const cs = ev.criteria_scores;
+                    if (cs.task_achievement != null || cs.task_response != null) criteria.push({ label: 'Task Response', band: Number(cs.task_achievement ?? cs.task_response) });
+                    if (cs.coherence_cohesion != null) criteria.push({ label: 'Coherence & Cohesion', band: Number(cs.coherence_cohesion) });
+                    if (cs.lexical_resource != null) criteria.push({ label: 'Lexical Resource', band: Number(cs.lexical_resource) });
+                    if (cs.grammatical_accuracy != null || cs.grammatical_range != null) criteria.push({ label: 'Grammar Accuracy', band: Number(cs.grammatical_accuracy ?? cs.grammatical_range) });
+                }
+
+                const essayText = String(row.task2_response || row.task1_response || '');
+                const mistakeTokens: { token: string; type: 'grammar' | 'vocab' | 'logic' }[] = [];
+                if (Array.isArray(ev.segments)) {
+                    for (const seg of ev.segments) {
+                        if (seg?.text && (seg.kind === 'grammar' || seg.kind === 'vocab')) {
+                            mistakeTokens.push({ token: `"${String(seg.text).trim().slice(0, 32)}"`, type: seg.kind });
+                        }
+                    }
+                } else if (essayText) {
+                    for (const seg of buildSegments(essayText)) {
+                        if (seg.kind === 'grammar' || seg.kind === 'vocab') {
+                            mistakeTokens.push({ token: `"${seg.text.trim().slice(0, 32)}"`, type: seg.kind });
+                        }
+                    }
+                }
+
+                const book = row.book_or_set_number ? Number(row.book_or_set_number) : undefined;
+                const test = row.test_number ? Number(row.test_number) : undefined;
+                const taskType: IeltsAttempt['taskType'] = row.task2_response && row.task1_response
+                    ? 'full_mock'
+                    : (row.task2_response ? 'task2' : 'task1');
+
+                dbRows.push({
+                    id: `writing-${row.id}`,
+                    skill: 'writing',
+                    module: 'writing',
+                    band: Number(row.overall_band ?? ev.overallBand ?? ev.overall_band ?? 0),
+                    book_number: book,
+                    test_number: test,
+                    is_general: row.module_type === 'general',
+                    taskType,
+                    title: book && test ? `Cambridge ${book} — Test ${test}` : 'Writing Submission',
+                    date: formatDateLabel(row.created_at),
+                    timeSpent: taskType === 'full_mock' ? 60 : taskType === 'task2' ? 40 : 20,
+                    criteria: criteria.length > 0 ? criteria : undefined,
+                    evaluation: row.evaluation,
+                    essayText,
+                    createdAtMs: parseCreatedMs(row.created_at, undefined, row.id),
+                    mistakeTokens: mistakeTokens.length > 0 ? mistakeTokens : undefined,
+                });
+            }
+        }
+
+        if (speakingRes.status === 'fulfilled' && Array.isArray(speakingRes.value?.data)) {
+            for (const row of speakingRes.value.data) {
+                const fb = row.raw_json_feedback || {};
+                const subScores = fb.sub_scores || {};
+                const criteria: { label: string; band: number }[] = [];
+                const fc = row.fluency_score ?? subScores.fluency;
+                const lr = row.lexical_score ?? subScores.lexical;
+                const gra = row.grammar_score ?? subScores.grammar;
+                const pr = row.pronunciation_score ?? subScores.pronunciation;
+                if (fc != null) criteria.push({ label: 'Fluency & Coherence', band: Number(fc) });
+                if (lr != null) criteria.push({ label: 'Lexical Resource', band: Number(lr) });
+                if (gra != null) criteria.push({ label: 'Grammar Accuracy', band: Number(gra) });
+                if (pr != null) criteria.push({ label: 'Pronunciation', band: Number(pr) });
+
+                const mistakeTokens: { token: string; type: 'grammar' | 'vocab' | 'logic' }[] = [];
+                if (Array.isArray(fb.questions)) {
+                    for (const q of fb.questions) {
+                        if (Array.isArray(q?.diagnosticTokens)) {
+                            for (const t of q.diagnosticTokens) {
+                                if (t?.text && (t.type === 'grammar' || t.type === 'filler' || t.type === 'vocab')) {
+                                    mistakeTokens.push({
+                                        token: `"${String(t.text).trim().slice(0, 32)}"`,
+                                        type: t.type === 'grammar' ? 'grammar' : 'vocab',
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                dbRows.push({
+                    id: `speaking-${row.id}`,
+                    skill: 'speaking',
+                    module: 'speaking',
+                    band: Number(row.teacher_override_band ?? row.overall_band ?? 0),
+                    title: row.question_prompt || 'Speaking Studio Session',
+                    date: formatDateLabel(row.created_at),
+                    timeSpent: fb.duration_seconds ? Math.max(1, Math.round(fb.duration_seconds / 60)) : 15,
+                    criteria: criteria.length > 0 ? criteria : undefined,
+                    evaluation: fb,
+                    createdAtMs: parseCreatedMs(row.created_at, undefined, row.id),
+                    mistakeTokens: mistakeTokens.length > 0 ? mistakeTokens : undefined,
+                });
+            }
+        }
+
+        const seenIds = new Set<string>(dbRows.map((d) => String(d.id)));
+        const merged: DashboardAttempt[] = [...dbRows];
+        localCombinedMap.forEach((loc, key) => {
+            if (!seenIds.has(key)) {
+                merged.push(loc);
+            }
+        });
+
+        setAttempts(merged);
+    }, []);
 
     React.useEffect(() => {
-        const refresh = () => setAttempts(readAttempts());
-        window.addEventListener(ATTEMPTS_UPDATED_EVENT, refresh);
-        return () => window.removeEventListener(ATTEMPTS_UPDATED_EVENT, refresh);
-    }, []);
+        loadAllReports();
+        window.addEventListener(ATTEMPTS_UPDATED_EVENT, loadAllReports);
+        window.addEventListener(WORKSPACES_UPDATED_EVENT, loadAllReports);
+        const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
+            loadAllReports();
+        });
+        return () => {
+            window.removeEventListener(ATTEMPTS_UPDATED_EVENT, loadAllReports);
+            window.removeEventListener(WORKSPACES_UPDATED_EVENT, loadAllReports);
+            subscription.unsubscribe();
+        };
+    }, [loadAllReports]);
 
     const [expandedSkill, setExpandedSkill] = React.useState<IeltsSkill | null>(null);
     const [moduleFilter, setModuleFilter] = React.useState<'all' | IeltsSkill>('all');
@@ -59,21 +391,20 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
     const [showQuickGuide, setShowQuickGuide] = React.useState(false);
     const [hoveredIndex, setHoveredIndex] = React.useState<number | null>(null);
 
-    const newestFirst = [...attempts].sort((a, b) => Number(b.id) - Number(a.id));
+    const newestFirst = [...attempts].sort(
+        (a, b) =>
+            (b.createdAtMs ?? parseCreatedMs(undefined, b.date, b.id)) -
+            (a.createdAtMs ?? parseCreatedMs(undefined, a.date, a.id))
+    );
 
     // KPI Metrics
     const completedCount = attempts.length;
-    const scoredCount = attempts.filter((a) => a.band >= 0).length;
+    const scoredCount = attempts.filter((a) => a.band > 0).length;
     const bestScore = attempts.length > 0 ? Math.max(...attempts.map((a) => a.band)).toFixed(1) : '0.0';
+    const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const thisWeekCount = attempts.filter((a) => {
-        try {
-            const d = new Date(a.date);
-            const sevenDaysAgo = new Date();
-            sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-            return !isNaN(d.getTime()) ? d >= sevenDaysAgo : true;
-        } catch {
-            return true;
-        }
+        const ms = a.createdAtMs ?? parseCreatedMs(undefined, a.date, a.id);
+        return ms > 0 ? ms >= sevenDaysAgoMs : false;
     }).length;
 
     // Skills breakdown metrics
@@ -94,11 +425,116 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
     const speakingAvg = speakingCount > 0 ? speakingAttempts.reduce((s, a) => s + a.band, 0) / speakingCount : 0;
 
     const skillBests = SKILLS.map((skill) => {
-        const skillAttempts = attempts.filter((a) => a.skill === skill);
+        const skillAttempts = newestFirst.filter((a) => a.skill === skill);
         const best = skillAttempts.length > 0 ? Math.max(...skillAttempts.map((a) => a.band)) : 0;
         const recent = skillAttempts[0] ?? null;
-        return { skill, best, recent, count: skillAttempts.length };
+        return { skill, best, recent, count: skillAttempts.length, skillAttempts };
     });
+
+    // Live Sub-Skill Error Breakdown & Mistake Tokens derived from real attempts
+    const hasRealAttempts = attempts.length > 0;
+    const liveDiagnosticSubskills: DiagnosticSubSkill[] = React.useMemo(() => {
+        if (!hasRealAttempts) return DIAGNOSTIC_SUBSKILLS;
+
+        const agg = new Map<string, { skill: IeltsSkill; subSkill: string; bandSum: number; accSum: number; count: number; accCount: number; latestNote: string }>();
+
+        for (const a of newestFirst) {
+            if (a.criteria && a.criteria.length > 0) {
+                for (const c of a.criteria) {
+                    const key = `${a.skill}::${c.label}`;
+                    const cur = agg.get(key) || { skill: a.skill, subSkill: c.label, bandSum: 0, accSum: 0, count: 0, accCount: 0, latestNote: '' };
+                    cur.bandSum += Number(c.band || 0);
+                    cur.count += 1;
+                    cur.latestNote = `Avg Band ${(cur.bandSum / cur.count).toFixed(1)} across ${cur.count} evaluation${cur.count === 1 ? '' : 's'}`;
+                    agg.set(key, cur);
+                }
+            }
+            if (a.subSkillNotes && a.subSkillNotes.length > 0) {
+                for (const s of a.subSkillNotes) {
+                    const key = `${s.skill}::${s.subSkill}`;
+                    const cur = agg.get(key) || { skill: s.skill, subSkill: s.subSkill, bandSum: 0, accSum: 0, count: 0, accCount: 0, latestNote: s.note };
+                    cur.accSum += s.accuracyPct;
+                    cur.accCount += 1;
+                    if (!cur.latestNote) cur.latestNote = s.note;
+                    agg.set(key, cur);
+                }
+            }
+        }
+
+        // Ensure any practiced skill without detailed criteria/notes still appears with live averages
+        for (const sb of skillBests) {
+            if (sb.count === 0) continue;
+            const hasSkillEntry = Array.from(agg.values()).some((v) => v.skill === sb.skill);
+            if (!hasSkillEntry) {
+                const avgBand = sb.skillAttempts.reduce((sum, a) => sum + a.band, 0) / sb.count;
+                agg.set(`${sb.skill}::Overall Band Gap`, {
+                    skill: sb.skill,
+                    subSkill: `${skillLabels[sb.skill]} Performance`,
+                    bandSum: avgBand * sb.count,
+                    accSum: 0,
+                    count: sb.count,
+                    accCount: 0,
+                    latestNote: `Avg Band ${avgBand.toFixed(1)} across ${sb.count} attempt${sb.count === 1 ? '' : 's'}`,
+                });
+            }
+        }
+
+        const list: DiagnosticSubSkill[] = Array.from(agg.values()).map((entry) => {
+            let weight = 50;
+            let note = entry.latestNote;
+            if (entry.accCount > 0) {
+                const avgAcc = entry.accSum / entry.accCount;
+                weight = Math.max(8, Math.min(95, Math.round(100 - avgAcc)));
+                if (entry.accCount > 1) {
+                    note = `${Math.round(avgAcc)}% avg accuracy across ${entry.accCount} sessions`;
+                }
+            } else if (entry.count > 0) {
+                const avgBand = entry.bandSum / entry.count;
+                weight = Math.max(8, Math.min(95, Math.round(((9 - avgBand) / 9) * 100)));
+                note = `Avg Band ${avgBand.toFixed(1)} across ${entry.count} evaluation${entry.count === 1 ? '' : 's'}`;
+            }
+            return {
+                skill: entry.skill,
+                subSkill: entry.subSkill,
+                weight,
+                note,
+            };
+        });
+
+        list.sort((a, b) => b.weight - a.weight);
+        return list.length > 0 ? list.slice(0, 9) : DIAGNOSTIC_SUBSKILLS;
+    }, [hasRealAttempts, newestFirst, skillBests]);
+
+    const liveMistakeTokens: MistakeToken[] = React.useMemo(() => {
+        if (!hasRealAttempts) return MISTAKE_TOKENS;
+        const counts = new Map<string, { token: string; type: 'grammar' | 'vocab' | 'logic'; occurrences: number }>();
+        for (const a of newestFirst) {
+            for (const mt of a.mistakeTokens || []) {
+                const key = `${mt.type}::${mt.token.toLowerCase()}`;
+                const cur = counts.get(key);
+                if (cur) {
+                    cur.occurrences += 1;
+                } else {
+                    counts.set(key, { token: mt.token, type: mt.type, occurrences: 1 });
+                }
+            }
+        }
+        const sorted = Array.from(counts.values()).sort((a, b) => b.occurrences - a.occurrences).slice(0, 8);
+        if (sorted.length > 0) return sorted;
+
+        // Synthesize actionable focus tokens from lower-scoring attempts if no text-level slips recorded
+        const lowSkillTokens: MistakeToken[] = skillBests
+            .filter((sb) => sb.count > 0)
+            .map((sb) => {
+                const avg = sb.skillAttempts.reduce((s, a) => s + a.band, 0) / sb.count;
+                return {
+                    token: `${skillLabels[sb.skill]} · Avg ${avg.toFixed(1)}`,
+                    type: avg < 6.5 ? 'logic' : 'vocab',
+                    occurrences: sb.count,
+                };
+            });
+        return lowSkillTokens.length > 0 ? lowSkillTokens : MISTAKE_TOKENS;
+    }, [hasRealAttempts, newestFirst, skillBests]);
 
     const bundleStats = BUNDLES.map((b) => {
         const bundleAttempts = attempts.filter((a) => a.bundle === b.label);
@@ -371,7 +807,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
 
                                             {/* Data Points */}
                                             {chart.pointsData.map((pt, i) => {
-                                                const isListening = pt.attempt.skill === 'listening';
+                                                const dotColor = SKILL_HEX[pt.attempt.skill] || '#38bdf8';
                                                 const isHovered = activeHoverIndex === i;
                                                 return (
                                                     <g key={pt.attempt.id}>
@@ -379,7 +815,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                                                             cx={pt.x}
                                                             cy={pt.y}
                                                             r={isHovered ? 5.5 : 4}
-                                                            fill={isListening ? '#f59e0b' : '#38bdf8'}
+                                                            fill={dotColor}
                                                             stroke="#181818"
                                                             strokeWidth="2"
                                                             className="transition-all duration-150"
@@ -413,14 +849,14 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                                         {/* Floating Tooltip HTML Overlay */}
                                         {activeHoverPoint && (
                                             <div
-                                                className="absolute pointer-events-none bg-white text-neutral-900 rounded-xl px-3 py-1.5 shadow-2xl text-center z-20 transition-all duration-100 -translate-x-1/2 -translate-y-full mb-3 min-w-[68px]"
+                                                className="absolute pointer-events-none bg-white text-neutral-900 rounded-xl px-3 py-1.5 shadow-2xl text-center z-20 transition-all duration-100 -translate-x-1/2 -translate-y-full mb-3 min-w-[88px]"
                                                 style={{
                                                     left: `${(activeHoverPoint.x / chart.width) * 100}%`,
                                                     top: `${(activeHoverPoint.y / chart.height) * 100}%`,
                                                 }}
                                             >
                                                 <p className="text-[11px] font-medium text-neutral-400 leading-tight">{activeHoverPoint.shortDate}</p>
-                                                <p className="text-xs font-bold font-mono text-neutral-900 leading-tight mt-0.5">: {activeHoverPoint.attempt.band.toFixed(1)} / 9</p>
+                                                <p className="text-xs font-bold font-mono text-neutral-900 leading-tight mt-0.5">{skillLabels[activeHoverPoint.attempt.skill]}: {activeHoverPoint.attempt.band.toFixed(1)} / 9</p>
                                             </div>
                                         )}
                                     </>
@@ -431,15 +867,13 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                         </div>
 
                         {/* Bottom Legend */}
-                        <div className="flex items-center justify-center gap-6 pt-4 border-t border-[#262626]/60 mt-3">
-                            <span className="flex items-center gap-2 text-xs text-neutral-300 font-medium">
-                                <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                                Listening
-                            </span>
-                            <span className="flex items-center gap-2 text-xs text-neutral-300 font-medium">
-                                <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
-                                Reading
-                            </span>
+                        <div className="flex flex-wrap items-center justify-center gap-5 pt-4 border-t border-[#262626]/60 mt-3">
+                            {SKILLS.map((s) => (
+                                <span key={s} className="flex items-center gap-2 text-xs text-neutral-300 font-medium">
+                                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: SKILL_HEX[s] }} />
+                                    {skillLabels[s]}
+                                </span>
+                            ))}
                         </div>
                     </div>
 
@@ -532,11 +966,28 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
             <section>
                 <p className="text-[11px] uppercase tracking-wider text-[#888888] font-semibold mb-3">Skill Score Summary</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {skillBests.map(({ skill, best, recent, count }) => {
+                    {skillBests.map(({ skill, best, recent, count, skillAttempts }) => {
                         const isOpen = expandedSkill === skill;
-                        const subSkills = recent?.criteria?.length
-                            ? recent.criteria
-                            : DIAGNOSTIC_SUBSKILLS.filter((d) => d.skill === skill).map((d) => ({ label: d.subSkill, band: Math.max(4, 9 - (d.weight / 100) * 3) }));
+                        const subSkills = (() => {
+                            if (recent?.criteria?.length) return recent.criteria;
+                            const withCriteria = skillAttempts.find((a) => a.criteria?.length);
+                            if (withCriteria?.criteria?.length) return withCriteria.criteria;
+                            if (count > 0) {
+                                const avgBand = skillAttempts.reduce((sum, a) => sum + a.band, 0) / count;
+                                const notes = skillAttempts.flatMap((a) => a.subSkillNotes || []);
+                                if (notes.length > 0) {
+                                    return notes.slice(0, 4).map((n) => ({
+                                        label: n.subSkill,
+                                        band: Math.max(4, Math.min(9, Number(((n.accuracyPct / 100) * 9).toFixed(1)))),
+                                    }));
+                                }
+                                return [
+                                    { label: 'Average Band', band: avgBand },
+                                    { label: 'Personal Best', band: best },
+                                ];
+                            }
+                            return DIAGNOSTIC_SUBSKILLS.filter((d) => d.skill === skill).map((d) => ({ label: d.subSkill, band: Math.max(4, 9 - (d.weight / 100) * 3) }));
+                        })();
                         return (
                             <div key={skill} className={`rounded-2xl border bg-[#1A1A1A] transition-all duration-200 ${isOpen ? 'border-[#4A4A4A]' : 'border-[#2A2A2A]'}`}>
                                 <div className="flex items-start justify-between p-5">
@@ -591,7 +1042,11 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                         <p className="text-xs text-neutral-400 mt-0.5">Historical exam records, module breakdown, and verification statuses</p>
                     </div>
                     <button
-                        onClick={() => { clearAttempts(); setAttempts([]); }}
+                        onClick={() => {
+                            clearAttempts();
+                            if (activeUserId) persistAttempts([], activeUserId);
+                            setAttempts([]);
+                        }}
                         className="text-xs text-[#888888] hover:text-neutral-300 transition-colors cursor-pointer"
                     >
                         Clear history
@@ -722,7 +1177,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                         <div className="rounded-2xl bg-[#1A1A1A] border border-[#2A2A2A] p-5 shadow-sm">
                             <p className="text-[11px] uppercase tracking-wider text-[#888888] font-semibold mb-4">Sub-Skill Error Breakdown</p>
                             <div className="space-y-4">
-                                {DIAGNOSTIC_SUBSKILLS.map((d) => (
+                                {liveDiagnosticSubskills.map((d) => (
                                     <div key={`${d.skill}-${d.subSkill}`}>
                                         <div className="flex items-center justify-between mb-1">
                                             <div className="flex items-center gap-2 min-w-0">
@@ -749,8 +1204,8 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                             <div>
                                 <p className="text-[11px] uppercase tracking-wider text-[#888888] font-semibold mb-4">Frequent Mistake Tokens</p>
                                 <div className="flex flex-wrap gap-2">
-                                    {MISTAKE_TOKENS.map((t) => (
-                                        <div key={t.token} className={`rounded-lg border px-3 py-2 ${TOKEN_TYPE_COLOR[t.type]}`}>
+                                    {liveMistakeTokens.map((t) => (
+                                        <div key={`${t.type}-${t.token}`} className={`rounded-lg border px-3 py-2 ${TOKEN_TYPE_COLOR[t.type]}`}>
                                             <p className="text-xs font-mono font-semibold">{t.token}</p>
                                             <p className="text-[10px] uppercase tracking-wider opacity-75 mt-0.5">{t.type} · {t.occurrences}×</p>
                                         </div>
@@ -760,7 +1215,19 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ onNavigate }) => {
                             <div className="mt-5 rounded-xl bg-[#121212] border border-[#2A2A2A] p-4">
                                 <p className="text-[11px] uppercase tracking-wider text-[#888888] font-semibold mb-1.5">Intervention Recommendation</p>
                                 <p className="text-xs text-neutral-300 leading-relaxed">
-                                    Prioritise <span className="text-amber-300 font-medium">TFNG reading traps</span> and <span className="text-amber-300 font-medium">lexical range</span> drilling. Book a focused grammar clinic before the next full mock cycle.
+                                    {hasRealAttempts && liveDiagnosticSubskills.length > 0 ? (
+                                        <>
+                                            Prioritise <span className="text-amber-300 font-medium">{skillLabels[liveDiagnosticSubskills[0].skill]} · {liveDiagnosticSubskills[0].subSkill}</span>
+                                            {liveDiagnosticSubskills[1] ? (
+                                                <> and <span className="text-amber-300 font-medium">{skillLabels[liveDiagnosticSubskills[1].skill]} · {liveDiagnosticSubskills[1].subSkill}</span></>
+                                            ) : null}{' '}
+                                            based on your {attempts.length} recorded evaluation{attempts.length === 1 ? '' : 's'}. Complete targeted part-practice drills before your next full mock cycle.
+                                        </>
+                                    ) : (
+                                        <>
+                                            Prioritise <span className="text-amber-300 font-medium">TFNG reading traps</span> and <span className="text-amber-300 font-medium">lexical range</span> drilling. Book a focused grammar clinic before the next full mock cycle.
+                                        </>
+                                    )}
                                 </p>
                             </div>
                         </div>

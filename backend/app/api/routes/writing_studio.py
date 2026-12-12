@@ -1,7 +1,8 @@
 import base64
 import json
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Depends, Header, Query
 from google.genai import types
 
 from app.schemas.ielts import (
@@ -18,8 +19,14 @@ from app.schemas.ielts import (
     OCRTranscribeResponse,
 )
 from app.services.llm_service import generate_json, generate
+from app.services.org_quota_service import (
+    apply_workspace_filter,
+    enforce_and_consume_org_ai_credit,
+    resolve_workspace_scope,
+)
 from app.services.supabase_service import get_supabase
-from app.core.auth import get_current_user, get_current_user_optional, AuthUser
+from app.core.auth import get_current_user, AuthUser
+from app.core.rate_limit import rate_limit_ai
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ielts/writing", tags=["IELTS Writing Studio"])
@@ -104,10 +111,12 @@ Return ONLY valid JSON matching this schema:
 """
 
 
-@router.post("/diagnostic", response_model=WritingDiagnosticResponse)
+@router.post("/diagnostic", response_model=WritingDiagnosticResponse, dependencies=[Depends(rate_limit_ai("writing_studio_diagnostic", limit=30, window_seconds=60))])
 async def evaluate_writing_diagnostic(
     req: WritingDiagnosticRequest,
     user: AuthUser = Depends(get_current_user),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
     """
     Evaluates student writing against Cambridge 4-pillar criteria and produces
@@ -115,6 +124,16 @@ async def evaluate_writing_diagnostic(
     """
     if not req.essay_text or not req.essay_text.strip():
         raise HTTPException(status_code=400, detail="Essay text is required.")
+
+    db = get_supabase()
+    scope, resolved_org_id = enforce_and_consume_org_ai_credit(
+        db,
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=req.workspace_scope or x_workspace_scope,
+        org_id=req.org_id or x_org_id,
+        amount=1,
+    )
 
     prompt = f"""Evaluate this IELTS {req.task_type.upper()} submission targeting Band {req.target_band}.
 Prompt / Question: {req.prompt_text or 'General IELTS Prompt'}
@@ -179,9 +198,10 @@ Student Essay Submission:
         # Persist to public.rewriter_history
         if user and user.user_id:
             try:
-                db = get_supabase()
                 db.table("rewriter_history").insert({
                     "user_id": user.user_id,
+                    "org_id": resolved_org_id,
+                    "workspace_scope": scope,
                     "task_type": req.task_type,
                     "target_band": float(req.target_band),
                     "prompt_text": req.prompt_text,
@@ -199,36 +219,25 @@ Student Essay Submission:
 
         return resp_obj
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Writing diagnostic generation failed: {e}", exc_info=True)
-        # Return robust fallback diagnostic matching Cambridge rubric
-        fallback_resp = _fallback_diagnostic(req.essay_text, req.task_type)
-        if user and user.user_id:
-            try:
-                db = get_supabase()
-                db.table("rewriter_history").insert({
-                    "user_id": user.user_id,
-                    "task_type": req.task_type,
-                    "target_band": float(req.target_band),
-                    "prompt_text": req.prompt_text,
-                    "original_text": req.essay_text,
-                    "rewritten_text": fallback_resp.band_9_full_text,
-                    "overall_band": fallback_resp.overall_band,
-                    "criteria_scores": fallback_resp.criteria_scores.model_dump(),
-                    "diff_chunks": [dc.model_dump() for dc in fallback_resp.diff_chunks],
-                    "high_yield_collocations": fallback_resp.high_yield_collocations,
-                    "lexical_index": fallback_resp.lexical_index,
-                    "complexity_ratio": fallback_resp.complexity_ratio,
-                }).execute()
-            except Exception as save_err:
-                logger.warning(f"Failed to persist fallback rewriter history: {save_err}")
-        return fallback_resp
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "AI_SERVICE_UNAVAILABLE",
+                "detail": "Writing diagnostic AI service is temporarily unavailable. Please retry.",
+            },
+        )
 
 
-@router.post("/generate-model", response_model=GenerateModelAnswerResponse)
+@router.post("/generate-model", response_model=GenerateModelAnswerResponse, dependencies=[Depends(rate_limit_ai("writing_studio_model", limit=30, window_seconds=60))])
 async def generate_model_answer(
     req: GenerateModelAnswerRequest,
     user: AuthUser = Depends(get_current_user),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
     """
     Generates an official Band 9 model response with structured blueprint breakdown
@@ -237,6 +246,16 @@ async def generate_model_answer(
     """
     if not req.prompt_text and not req.image_base64:
         raise HTTPException(status_code=400, detail="Either prompt text or a chart image is required.")
+
+    db = get_supabase()
+    scope, resolved_org_id = enforce_and_consume_org_ai_credit(
+        db,
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=req.workspace_scope or x_workspace_scope,
+        org_id=req.org_id or x_org_id,
+        amount=1,
+    )
 
     contents_payload = []
     
@@ -308,9 +327,10 @@ Analyze all trend lines, bars, categories, or philosophical perspectives and syn
         # Persist to public.rewriter_history
         if user and user.user_id:
             try:
-                db = get_supabase()
                 db.table("rewriter_history").insert({
                     "user_id": user.user_id,
+                    "org_id": resolved_org_id,
+                    "workspace_scope": scope,
                     "task_type": req.task_type,
                     "target_band": float(req.target_band),
                     "prompt_text": req.prompt_text or resp.prompt_summary,
@@ -333,58 +353,67 @@ Analyze all trend lines, bars, categories, or philosophical perspectives and syn
 
         return resp
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Model answer generation failed: {e}", exc_info=True)
-        fallback_model = _fallback_model_answer(req.task_type, req.prompt_text)
-        if user and user.user_id:
-            try:
-                db = get_supabase()
-                db.table("rewriter_history").insert({
-                    "user_id": user.user_id,
-                    "task_type": req.task_type,
-                    "target_band": float(req.target_band),
-                    "prompt_text": req.prompt_text or fallback_model.prompt_summary,
-                    "original_text": req.prompt_text or "Visual Chart Analysis",
-                    "rewritten_text": fallback_model.full_text,
-                    "overall_band": float(req.target_band),
-                    "criteria_scores": {
-                        "tr": {"score": float(req.target_band), "feedback": "Band 9.0 fallback benchmark.", "fixes": []},
-                        "cc": {"score": float(req.target_band), "feedback": "Band 9.0 fallback benchmark.", "fixes": []},
-                        "lr": {"score": float(req.target_band), "feedback": "Band 9.0 fallback benchmark.", "fixes": []},
-                        "gra": {"score": float(req.target_band), "feedback": "Band 9.0 fallback benchmark.", "fixes": []},
-                    },
-                    "diff_chunks": [{"type": "added", "text": fallback_model.full_text, "explanation": "Band 9.0 fallback benchmark."}],
-                    "high_yield_collocations": fallback_model.key_collocations,
-                    "lexical_index": 90.0,
-                    "complexity_ratio": 85.0,
-                }).execute()
-            except Exception as save_err:
-                logger.warning(f"Failed to persist fallback model to rewriter history: {save_err}")
-        return fallback_model
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "AI_SERVICE_UNAVAILABLE",
+                "detail": "Model answer generator AI service is temporarily unavailable. Please retry.",
+            },
+        )
 
 
 @router.get("/history")
-async def get_rewriter_history(user: AuthUser = Depends(get_current_user)):
-    """Fetch past rewritten essays and diagnostics for the authenticated student."""
+async def get_rewriter_history(
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
+):
+    """Fetch past rewritten essays and diagnostics for the authenticated student in active workspace."""
     try:
         db = get_supabase()
-        res = db.table("rewriter_history").select("*").eq("user_id", user.user_id).order("created_at", desc=True).limit(50).execute()
+        scope, resolved_org_id = resolve_workspace_scope(
+            db,
+            user_id=user.user_id,
+            user_email=user.email,
+            workspace_scope=workspace_scope or x_workspace_scope,
+            org_id=org_id or x_org_id,
+        )
+        q = db.table("rewriter_history").select("*").eq("user_id", user.user_id)
+        q = apply_workspace_filter(q, scope, resolved_org_id)
+        res = q.order("created_at", desc=True).limit(50).execute()
         return res.data or []
     except Exception as e:
         logger.warning(f"[REWRITER_HISTORY] Failed to query rewriter_history: {e}")
         return []
 
 
-@router.post("/ocr-transcribe", response_model=OCRTranscribeResponse)
+@router.post("/ocr-transcribe", response_model=OCRTranscribeResponse, dependencies=[Depends(rate_limit_ai("writing_studio_ocr", limit=30, window_seconds=60))])
 async def ocr_transcribe_script(
     req: OCRTranscribeRequest,
-    user: AuthUser | None = Depends(get_current_user_optional),
+    user: AuthUser = Depends(get_current_user),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
     """
     Multimodal Vision OCR to transcribe student handwritten scripts or chart prompt text.
     """
     if not req.image_base64:
         raise HTTPException(status_code=400, detail="Image is required for OCR transcription.")
+
+    enforce_and_consume_org_ai_credit(
+        get_supabase(),
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=req.workspace_scope or x_workspace_scope,
+        org_id=req.org_id or x_org_id,
+        amount=1,
+    )
 
     try:
         raw_b64 = req.image_base64
@@ -414,6 +443,8 @@ async def ocr_transcribe_script(
             detected_word_count=word_count,
             detected_task=req.task_type,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"OCR transcription failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"OCR transcription error: {str(e)}")

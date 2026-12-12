@@ -19,6 +19,7 @@ import IELTSAnalysisView from '../ielts/IELTSAnalysisView';
 import ListeningAnalysisModal from '../ielts/ListeningAnalysisModal';
 import SpeakingAnalysisView from '../speaking/SpeakingAnalysisView';
 import { supabase } from '@/lib/supabaseClient';
+import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 
 export interface ModuleHistoryProps {
     moduleType?: IeltsSkill;
@@ -51,9 +52,18 @@ export const ModuleHistorySection: React.FC<ModuleHistoryProps> = ({ moduleType,
         const loadAttempts = async () => {
             const local = readAttempts();
             try {
-                let query = supabase
-                    .from('exam_attempts')
-                    .select('*')
+                const { data: { session } } = await supabase.auth.getSession();
+                const userId = session?.user?.id;
+                if (!userId) {
+                    if (mounted) setAttempts(local);
+                    return;
+                }
+                let query = applySupabaseWorkspaceFilter(
+                    supabase
+                        .from('exam_attempts')
+                        .select('*')
+                        .eq('user_id', userId)
+                )
                     .order('created_at', { ascending: false })
                     .limit(50);
 

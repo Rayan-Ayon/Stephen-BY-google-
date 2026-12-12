@@ -1,4 +1,9 @@
 import { supabase } from '@/lib/supabaseClient';
+import {
+    applySupabaseWorkspaceFilter,
+    getActiveWorkspaceTag,
+    getWorkspaceScopedStorageKey,
+} from '@/workspaceContext';
 
 export type PartPracticeSkill = 'reading' | 'listening' | 'writing' | 'speaking';
 export type PartPracticeAttemptType = 'part' | 'question_type';
@@ -63,12 +68,32 @@ export interface PartPracticeAttempt {
         chart_data?: any;
         [key: string]: any;
     };
+    metadata?: Record<string, any>;
     created_at: string;
+}
+
+export interface ActivePartPracticeContext {
+    module: PartPracticeSkill;
+    attempt_type: PartPracticeAttemptType;
+    drill_name?: string;
+    question_type?: string;
+    scoped_target?: string;
+}
+
+let activePartPracticeContext: ActivePartPracticeContext | null = null;
+
+export function setActivePartPracticeContext(ctx: ActivePartPracticeContext | null) {
+    activePartPracticeContext = ctx;
+}
+
+export function getActivePartPracticeContext(): ActivePartPracticeContext | null {
+    return activePartPracticeContext;
 }
 
 export const PART_PRACTICE_UPDATED_EVENT = 'stephen_part_practice_updated';
 
-const getStorageKey = (userId?: string) => (userId ? `stephen_${userId}_part_practice_attempts` : null);
+const getStorageKey = (userId?: string) =>
+    userId ? getWorkspaceScopedStorageKey(`stephen_${userId}_part_practice_attempts`) : null;
 
 /* ─── Local Storage Helpers (Strictly User-Scoped) ─── */
 function getLocalAttempts(userId?: string): PartPracticeAttempt[] {
@@ -113,11 +138,12 @@ export async function fetchPartPracticeAttempts(options?: {
 
         const local = getLocalAttempts(userId);
 
-        let query = (supabase as any)
-            .from('part_practice_attempts')
-            .select('*')
-            .eq('user_id', userId)
-            .order('created_at', { ascending: false });
+        let query = applySupabaseWorkspaceFilter(
+            (supabase as any)
+                .from('part_practice_attempts')
+                .select('*')
+                .eq('user_id', userId)
+        ).order('created_at', { ascending: false });
 
         if (options?.module && options.module !== 'all') {
             query = query.eq('module', options.module);
@@ -161,6 +187,7 @@ export async function fetchPartPracticeAttempts(options?: {
                     status: (row.status as PartPracticeStatus) || 'TARGET',
                     user_responses: row.user_responses || {},
                     detailed_results: row.detailed_results || {},
+                    metadata: row.metadata || {},
                     created_at: row.created_at || new Date().toISOString()
                 });
             });
@@ -192,12 +219,34 @@ export async function recordPartPracticeAttempt(
     const userId = data.user_id || session?.user?.id;
     const userEmail = data.user_email || session?.user?.email;
 
+    const activeCtx = activePartPracticeContext && activePartPracticeContext.module === data.module
+        ? activePartPracticeContext
+        : null;
+
+    const resolvedAttemptType: PartPracticeAttemptType =
+        data.attempt_type || activeCtx?.attempt_type || 'part';
+    const resolvedDrillName =
+        resolvedAttemptType === 'question_type' && activeCtx?.drill_name && (!data.drill_name || data.drill_name.startsWith('Writing Task') || data.drill_name.startsWith('Speaking Part'))
+            ? activeCtx.drill_name
+            : (data.drill_name || activeCtx?.drill_name);
+    const resolvedScopedTarget =
+        resolvedAttemptType === 'question_type' && activeCtx?.scoped_target && !data.attempt_type
+            ? activeCtx.scoped_target
+            : data.scoped_target;
+    const resolvedMetadata: Record<string, any> = {
+        ...(data.metadata || {}),
+        ...(activeCtx?.question_type ? { question_type: activeCtx.question_type } : {}),
+    };
+
     const id = data.id || `ppa-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const created_at = new Date().toISOString();
 
     const record: PartPracticeAttempt = {
         ...data,
-        attempt_type: data.attempt_type || 'part',
+        attempt_type: resolvedAttemptType,
+        drill_name: resolvedDrillName,
+        scoped_target: resolvedScopedTarget,
+        metadata: resolvedMetadata,
         id,
         user_id: userId,
         user_email: userEmail,
@@ -214,35 +263,51 @@ export async function recordPartPracticeAttempt(
     // Sync to Supabase in background
     if (userId) {
         try {
-            await (supabase as any)
-                .from('part_practice_attempts')
-                .upsert([
-                    {
-                        id: record.id.startsWith('ppa-') ? undefined : record.id,
-                        user_id: userId,
-                        user_email: userEmail,
-                        attempt_type: record.attempt_type,
-                        module: record.module,
-                        book_number: record.book_number,
-                        test_number: record.test_number,
-                        part_number: record.part_number,
-                        scoped_target: record.scoped_target,
-                        exam_title: record.exam_title,
-                        drill_name: record.drill_name,
-                        source_exam: record.source_exam,
-                        category: record.category,
-                        source_type: record.source_type,
-                        band_score: record.band_score,
-                        raw_score: record.raw_score,
-                        total_questions: record.total_questions,
-                        accuracy_percentage: record.accuracy_percentage,
-                        time_spent_seconds: record.time_spent_seconds,
-                        status: record.status,
-                        user_responses: record.user_responses,
-                        detailed_results: record.detailed_results,
-                        created_at: record.created_at
-                    }
-                ]);
+            const wsTag = getActiveWorkspaceTag();
+            const payload: Record<string, any> = {
+                user_id: userId,
+                user_email: userEmail ?? null,
+                attempt_type: record.attempt_type,
+                module: record.module,
+                book_number: record.book_number,
+                test_number: record.test_number,
+                part_number: record.part_number,
+                scoped_target: record.scoped_target,
+                exam_title: record.exam_title,
+                drill_name: record.drill_name ?? null,
+                source_exam: record.source_exam ?? null,
+                category: record.category ?? 'academic',
+                source_type: record.source_type ?? 'cambridge',
+                band_score: record.band_score,
+                raw_score: record.raw_score,
+                total_questions: record.total_questions,
+                accuracy_percentage: record.accuracy_percentage,
+                time_spent_seconds: record.time_spent_seconds,
+                status: record.status,
+                user_responses: record.user_responses ?? {},
+                detailed_results: record.detailed_results ?? {},
+                metadata: record.metadata ?? {},
+                org_id: wsTag.org_id,
+                workspace_scope: wsTag.workspace_scope,
+                created_at: record.created_at,
+            };
+
+            const isLocalTempId = record.id.startsWith('ppa-');
+            const query = isLocalTempId
+                ? (supabase as any).from('part_practice_attempts').insert([payload]).select('id').maybeSingle()
+                : (supabase as any).from('part_practice_attempts').upsert([{ id: record.id, ...payload }]).select('id').maybeSingle();
+
+            const { data: dbRow, error } = await query;
+            if (error) {
+                console.warn('[partPracticeHistoryService] Supabase persist warning:', error.message || error);
+            } else if (dbRow?.id && isLocalTempId) {
+                const realId = String(dbRow.id);
+                const oldId = record.id;
+                record.id = realId;
+                const current = getLocalAttempts(userId);
+                const updated = current.map((item) => (item.id === oldId ? { ...item, id: realId } : item));
+                localStorage.setItem(getStorageKey(userId)!, JSON.stringify(updated));
+            }
         } catch (err) {
             console.warn('[partPracticeHistoryService] Supabase insert warning:', err);
         }

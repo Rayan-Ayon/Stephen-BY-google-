@@ -7,6 +7,19 @@ import {
 } from './icons';
 import { supabase } from '../supabaseClient';
 import { StudyPlanOnboardingWizard } from './study-plan/StudyPlanOnboardingWizard';
+import { API_BASE_URL } from '@/src/config/api';
+import {
+    getWorkspaceHeaders,
+    getWorkspaceQueryParams,
+    useWorkspace,
+} from '@/workspaceContext';
+import {
+    addDaysToKey,
+    fetchAllStudentActivity,
+    parseLocalIsoDate,
+    subscribeToActivityUpdates,
+    toLocalDateKey,
+} from '@/services/streakService';
 
 interface OverviewMetrics {
     user_email: string;
@@ -43,6 +56,7 @@ interface OverviewProps {
 }
 
 export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => {
+    const { activeWorkspace } = useWorkspace();
     const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
@@ -69,31 +83,118 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
         { id: 3, text: 'Remove bugs and glitches', count: 4, userUpvoted: false },
     ]);
 
-    // Load Telemetry from Backend Unified Endpoint
+    // Load Telemetry from Backend Unified Endpoint + Local/Supabase Activity Aggregator
     const loadMetrics = useCallback(async () => {
         try {
             setIsLoading(true);
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
+            const tzOffset = new Date().getTimezoneOffset();
 
-            const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-            const res = await fetch(`${API_BASE}/api/overview/metrics`, {
-                headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-            });
+            const [backendRes, activityRes] = await Promise.allSettled([
+                fetch(`${API_BASE_URL}/api/overview/metrics?tz_offset_minutes=${tzOffset}&${getWorkspaceQueryParams()}`, {
+                    headers: {
+                        ...getWorkspaceHeaders(),
+                        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+                    },
+                }),
+                fetchAllStudentActivity(),
+            ]);
 
-            if (res.ok) {
-                const data: OverviewMetrics = await res.json();
-                setMetrics(data);
+            const localAct = activityRes.status === 'fulfilled' ? activityRes.value : null;
+            const localSum = localAct?.summary;
+
+            let backendData: OverviewMetrics | null = null;
+            if (backendRes.status === 'fulfilled' && backendRes.value.ok) {
+                backendData = await backendRes.value.json();
+            }
+
+            const mergedActiveDates = new Set<string>(localSum?.activeDateSet || []);
+            if (backendData && Array.isArray((backendData as any).activity_dates)) {
+                for (const dStr of (backendData as any).activity_dates) {
+                    if (dStr) mergedActiveDates.add(dStr);
+                }
+            }
+
+            const todayKey = localSum?.todayKey || toLocalDateKey(new Date()) || '';
+            // Recompute local 14-day consistency grid and merged day_streak
+            const buildConsistency = () => {
+                const cells: OverviewMetrics['consistency'] = [];
+                for (let offset = -13; offset <= 0; offset++) {
+                    const dKey = addDaysToKey(todayKey, offset);
+                    const dObj = parseLocalIsoDate(dKey) || new Date();
+                    const hasAct = mergedActiveDates.has(dKey);
+                    cells.push({
+                        day_number: dObj.getDate(),
+                        date: dKey,
+                        is_today: dKey === todayKey,
+                        status: hasAct ? 'completed' : offset < 0 ? 'missed' : 'no_activity',
+                    });
+                }
+                return cells;
+            };
+
+            let mergedStreak = backendData?.day_streak ?? 0;
+            if (localSum) {
+                mergedStreak = Math.max(mergedStreak, localSum.currentStreak);
+            }
+
+            if (backendData) {
+                const backendConsistency = Array.isArray(backendData.consistency) && backendData.consistency.length > 0
+                    ? backendData.consistency.map((c) => {
+                        const hasAct = c.date ? mergedActiveDates.has(c.date) : false;
+                        return hasAct ? { ...c, status: 'completed' as const } : c;
+                    })
+                    : buildConsistency();
+
+                setMetrics({
+                    ...backendData,
+                    overall_band: backendData.overall_band ?? localSum?.overallBand ?? null,
+                    skills: {
+                        reading: backendData.skills?.reading ?? localSum?.latestBandByModule.reading ?? null,
+                        listening: backendData.skills?.listening ?? localSum?.latestBandByModule.listening ?? null,
+                        writing: backendData.skills?.writing ?? localSum?.latestBandByModule.writing ?? null,
+                        speaking: backendData.skills?.speaking ?? localSum?.latestBandByModule.speaking ?? null,
+                    },
+                    day_streak: mergedStreak,
+                    practice_time_7d_min: Math.max(backendData.practice_time_7d_min || 0, localSum?.sevenDayMinutes || 0),
+                    practice_time_total_min: Math.max(backendData.practice_time_total_min || 0, localSum?.totalMinutes || 0),
+                    total_xp: Math.max(backendData.total_xp || 0, localSum?.totalXp || 0),
+                    questions_answered: Math.max(backendData.questions_answered || 0, localSum?.totalQuestions || 0),
+                    consistency: backendConsistency,
+                });
+            } else if (localSum) {
+                setMetrics({
+                    user_email: localAct?.userEmail || userEmail || '',
+                    overall_band: localSum.overallBand,
+                    skills: localSum.latestBandByModule,
+                    day_streak: localSum.currentStreak,
+                    practice_time_7d_min: localSum.sevenDayMinutes,
+                    practice_time_total_min: localSum.totalMinutes,
+                    total_xp: localSum.totalXp,
+                    questions_answered: localSum.totalQuestions,
+                    accuracy_rate: null,
+                    todays_tasks: [],
+                    consistency: buildConsistency(),
+                    mihu_guidance: {
+                        headline: 'Keep practicing consistently across all four skills',
+                        body: 'Complete your diagnostic test or first mock test to unlock personalized AI recommendations.',
+                        weak_module: 'speaking',
+                    },
+                });
             }
         } catch (err) {
             console.error('Failed to load overview metrics:', err);
         } finally {
             setIsLoading(false);
         }
-    }, []);
+    }, [userEmail]);
 
     useEffect(() => {
         loadMetrics();
+        return subscribeToActivityUpdates(() => {
+            loadMetrics();
+        });
     }, [loadMetrics]);
 
     const effectiveEmail = metrics?.user_email || userEmail || '';
@@ -163,8 +264,17 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
 
     // Route a task to appropriate module
     const handleStartTask = (task: any) => {
+        const route = String(task?.action_route || '').toLowerCase();
         const mod = (task?.module || '').toLowerCase();
-        if (mod.includes('speak')) {
+        if (route.includes('full-mock') || route.includes('full_mock')) {
+            onNavigate('full_cambridge_mock');
+        } else if (route.includes('spaced')) {
+            onNavigate('spaced_repetition');
+        } else if (route.includes('speaking-partner') || route.includes('speaking_partner')) {
+            onNavigate('ai_speaking_partner');
+        } else if (route.includes('rewriter')) {
+            onNavigate('ai_rewriter');
+        } else if (mod.includes('speak')) {
             onNavigate('speaking_studio');
         } else if (mod.includes('writ')) {
             onNavigate('writing_lab');
@@ -172,6 +282,8 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
             onNavigate('reading_hub');
         } else if (mod.includes('listen')) {
             onNavigate('listening_engine');
+        } else if (mod.includes('gram') || route.includes('part') || route.includes('practice')) {
+            onNavigate('part_practice');
         } else {
             onNavigate('study_plan');
         }
@@ -251,6 +363,22 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
                             View study plan
                         </button>
                     </div>
+
+                    {/* Empty Workspace Notice when an Enterprise Coaching Workspace has zero attempts */}
+                    {activeWorkspace.type === 'enterprise' && !isLoading && (metrics?.questions_answered ?? 0) === 0 && metrics?.overall_band == null && (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3">
+                            <span>
+                                No attempts in <strong>{activeWorkspace.name}</strong> yet — start an exam or drill in this workspace to sync telemetry with your coaching center.
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('full_cambridge_mock')}
+                                className="shrink-0 px-3 py-1 rounded-lg bg-amber-500 text-zinc-950 font-bold hover:bg-amber-400 transition-colors"
+                            >
+                                Start Mock
+                            </button>
+                        </div>
+                    )}
 
                     {/* 2. 4-Card Top Telemetry Bar */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

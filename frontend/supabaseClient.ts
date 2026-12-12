@@ -16,6 +16,92 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
     },
 });
 
+export const POST_AUTH_REDIRECT_KEY = 'stephen_post_auth_redirect';
+
+export interface OAuthCallbackResult {
+    handled: boolean;
+    authenticated: boolean;
+    nextPath?: string;
+    error?: string;
+}
+
+function readNextRedirect(searchParams: URLSearchParams, currentPathname: string): string | undefined {
+    const queryNext = searchParams.get('next')?.trim();
+    if (queryNext && queryNext.startsWith('/') && !queryNext.startsWith('//') && !queryNext.startsWith('/auth/callback')) {
+        return queryNext;
+    }
+    try {
+        const stored = sessionStorage.getItem(POST_AUTH_REDIRECT_KEY)?.trim();
+        if (stored && stored.startsWith('/') && !stored.startsWith('//') && !stored.startsWith('/auth/callback')) {
+            return stored;
+        }
+    } catch {}
+    if (currentPathname.startsWith('/org-space')) return '/org-space';
+    if (currentPathname === '/super-admin' || currentPathname.startsWith('/superadmin')) return '/superadmin';
+    return undefined;
+}
+
+/**
+ * Handles Supabase OAuth redirects (/auth/callback, PKCE ?code=..., or #access_token=...)
+ * without double-exchanging a PKCE code already consumed by detectSessionInUrl.
+ */
+export async function completeOAuthCallback(): Promise<OAuthCallbackResult> {
+    if (typeof window === 'undefined') {
+        return { handled: false, authenticated: false };
+    }
+
+    const url = new URL(window.location.href);
+    const searchParams = url.searchParams;
+    const hashParams = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : url.hash);
+
+    const isCallbackPath = url.pathname === '/auth/callback' || url.pathname.startsWith('/auth/callback');
+    const code = searchParams.get('code');
+    const hasHashToken = hashParams.has('access_token') || hashParams.has('refresh_token');
+    const oauthError =
+        searchParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error_description') ||
+        hashParams.get('error');
+
+    if (!isCallbackPath && !code && !hasHashToken && !oauthError) {
+        return { handled: false, authenticated: false };
+    }
+
+    if (oauthError) {
+        return { handled: true, authenticated: false, error: oauthError };
+    }
+
+    try {
+        const nextPath = readNextRedirect(searchParams, url.pathname);
+        // First wait for supabase-js detectSessionInUrl initialization to settle
+        const { data: initialData, error: sessionErr } = await supabase.auth.getSession();
+        if (initialData?.session) {
+            return { handled: true, authenticated: true, nextPath };
+        }
+
+        // Fallback explicit PKCE exchange if code was not yet consumed
+        if (code) {
+            const { data: exchangeData, error: exchangeErr } = await supabase.auth.exchangeCodeForSession(code);
+            if (exchangeErr) {
+                return { handled: true, authenticated: false, error: exchangeErr.message };
+            }
+            return { handled: true, authenticated: !!exchangeData?.session, nextPath };
+        }
+
+        if (sessionErr) {
+            return { handled: true, authenticated: false, error: sessionErr.message };
+        }
+
+        return { handled: true, authenticated: false, nextPath };
+    } catch (err: any) {
+        return {
+            handled: true,
+            authenticated: false,
+            error: getAuthErrorMessage(err),
+        };
+    }
+}
+
 function isNetworkError(err: any): boolean {
     if (!err) return false;
     if (err instanceof TypeError) return true;

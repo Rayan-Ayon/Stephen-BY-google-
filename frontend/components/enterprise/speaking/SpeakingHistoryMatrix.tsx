@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '@/lib/supabaseClient';
+import {
+    applySupabaseWorkspaceFilter,
+    getActiveWorkspaceTag,
+    getWorkspaceScopedStorageKey,
+} from '@/workspaceContext';
 import { ATTEMPTS_UPDATED_EVENT } from '../ielts/ieltsShared';
 import SpeakingEvaluationCanvas from './SpeakingEvaluationCanvas';
 
@@ -146,10 +151,11 @@ export const SpeakingHistoryMatrix: React.FC<SpeakingHistoryMatrixProps> = ({
                 return;
             }
 
-            // 1. Read from user-scoped speaking attempts in localStorage
+            // 1. Read from workspace-scoped speaking attempts in localStorage
             try {
-                const speakingStorageKey = `stephen_${userId}_speaking_attempts`;
-                const rawSpeaking = localStorage.getItem(speakingStorageKey) || localStorage.getItem('speaking_attempts_history');
+                const isPersonal = getActiveWorkspaceTag().workspace_scope === 'personal';
+                const speakingStorageKey = getWorkspaceScopedStorageKey(`stephen_${userId}_speaking_attempts`);
+                const rawSpeaking = localStorage.getItem(speakingStorageKey) || (isPersonal ? (localStorage.getItem(`stephen_${userId}_speaking_attempts`) || localStorage.getItem('speaking_attempts_history')) : null);
                 if (rawSpeaking) {
                     const parsed = JSON.parse(rawSpeaking);
                     if (Array.isArray(parsed)) {
@@ -168,11 +174,13 @@ export const SpeakingHistoryMatrix: React.FC<SpeakingHistoryMatrixProps> = ({
             }
 
             // 2. Read from Supabase exam_attempts (module = 'speaking')
-            const { data: dbAttempts, error } = await supabase
-                .from('exam_attempts')
-                .select('*')
-                .eq('module', 'speaking')
-                .eq('user_id', userId)
+            const { data: dbAttempts, error } = await applySupabaseWorkspaceFilter(
+                supabase
+                    .from('exam_attempts')
+                    .select('*')
+                    .eq('module', 'speaking')
+                    .eq('user_id', userId)
+            )
                 .order('created_at', { ascending: false })
                 .limit(50);
 

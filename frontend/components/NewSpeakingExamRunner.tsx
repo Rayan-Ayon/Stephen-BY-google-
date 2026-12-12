@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { supabase } from '@/lib/supabaseClient';
+import { API_BASE_URL } from '@/src/config/api';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -308,17 +310,30 @@ const NewSpeakingExamRunner: React.FC<NewSpeakingExamRunnerProps> = ({
         setEvaluationResult(null);
 
         try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const token = session?.access_token;
+            if (!token) {
+                setEvalError('Please sign in to evaluate your speaking response.');
+                return;
+            }
+
             const formData = new FormData();
             formData.append('file', audioBlob, `recording-${currentPart}-q${questionIndex}.webm`);
             formData.append('question_prompt', questionText);
 
-            const response = await fetch('/api/ielts/evaluate-speaking', {
+            const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate-speaking`, {
                 method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                },
                 body: formData,
             });
 
             if (!response.ok) {
                 const errData = await response.json().catch(() => ({}));
+                if (response.status === 401) {
+                    throw new Error('Authentication required (401). Please sign in again to evaluate your speaking response.');
+                }
                 throw new Error(errData.detail || `API returned ${response.status}`);
             }
 

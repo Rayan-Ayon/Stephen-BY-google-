@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { toast } from 'sonner';
 import IELTSWritingExam from './enterprise/ielts/IELTSWritingExam';
+import PaperEssayScanner from './enterprise/ielts/PaperEssayScanner';
 import WritingHistoryMatrix from './enterprise/writing/WritingHistoryMatrix';
 import ExamLauncherFlow from './onboarding/ExamLauncherFlow';
 
@@ -207,6 +207,7 @@ export default function WritingHubView({ userEmail, onExamStateChange }: Writing
     });
   }, [activeTab]);
   const [showExam, setShowExam] = useState<boolean>(false);
+  const [showCustomScanModal, setShowCustomScanModal] = useState<boolean>(false);
   const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
   const [examSourceType, setExamSourceType] = useState<'cambridge' | 'mock_series'>('cambridge');
   const [examBookNumber, setExamBookNumber] = useState<number>(18);
@@ -499,7 +500,7 @@ export default function WritingHubView({ userEmail, onExamStateChange }: Writing
                 </p>
               </div>
               <button
-                onClick={() => toast.info('Custom AI Writing Grading is in private beta.')}
+                onClick={() => setShowCustomScanModal(true)}
                 className="bg-gradient-to-r from-red-500 to-amber-500 hover:from-red-600 hover:to-amber-600 text-white font-bold rounded-xl px-6 py-3 transition-all shadow-lg shadow-red-500/20 whitespace-nowrap flex-shrink-0"
               >
                 Start Custom Grading
@@ -526,6 +527,24 @@ export default function WritingHubView({ userEmail, onExamStateChange }: Writing
           </div>
         </section>
       </div>
+
+      {showCustomScanModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setShowCustomScanModal(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] rounded-2xl overflow-hidden border border-zinc-800 bg-neutral-950 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PaperEssayScanner
+              defaultTaskType={writingMode.startsWith('task_1') ? 'task1' : 'task2'}
+              contextLabel="WRITING HUB · LIVE CAMERA / IMAGE OCR & CUSTOM AI GRADING"
+              onClose={() => setShowCustomScanModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

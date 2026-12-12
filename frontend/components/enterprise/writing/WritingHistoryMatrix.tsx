@@ -10,6 +10,11 @@ import {
 } from '../ielts/ieltsShared';
 import WritingAnalysisModal from '../ielts/WritingAnalysisModal';
 import { supabase } from '@/lib/supabaseClient';
+import {
+    applySupabaseWorkspaceFilter,
+    getActiveWorkspaceTag,
+    getWorkspaceScopedStorageKey,
+} from '@/workspaceContext';
 
 export interface WritingHistoryMatrixProps {
     moduleFilter?: 'task2' | 'task1-academic' | 'task1-general';
@@ -53,9 +58,10 @@ export const WritingHistoryMatrix: React.FC<WritingHistoryMatrixProps> = ({ modu
                 }
 
                 local = readAttempts(userId);
+                const isPersonal = getActiveWorkspaceTag().workspace_scope === 'personal';
 
-                const writingStorageKey = `stephen_${userId}_writing_attempts`;
-                const raw = localStorage.getItem(writingStorageKey) || localStorage.getItem('writing_attempts_history');
+                const writingStorageKey = getWorkspaceScopedStorageKey(`stephen_${userId}_writing_attempts`);
+                const raw = localStorage.getItem(writingStorageKey) || (isPersonal ? (localStorage.getItem(`stephen_${userId}_writing_attempts`) || localStorage.getItem('writing_attempts_history')) : null);
                 if (raw) {
                     const parsed = JSON.parse(raw);
                     if (Array.isArray(parsed)) {
@@ -83,47 +89,18 @@ export const WritingHistoryMatrix: React.FC<WritingHistoryMatrixProps> = ({ modu
 
                 let dbRows: any[] = [];
 
-                // 1. Query Supabase writing_attempts table (primary single-pass persistent store)
+                // 1. Query Supabase writing_submissions table (live persistent store)
                 try {
-                    const { data: attData } = await (supabase as any)
-                        .from('writing_attempts')
-                        .select('*')
-                        .eq('user_id', userId)
-                        .order('created_at', { ascending: false })
-                        .limit(50);
-                    if (attData && attData.length > 0) {
-                        dbRows = [...dbRows, ...attData];
-                    }
-                } catch {
-                    // non-blocking
-                }
-
-                // 2. Query Supabase writing_submissions table
-                try {
-                    const { data: subData } = await (supabase as any)
-                        .from('writing_submissions')
-                        .select('*')
-                        .eq('user_id', userId)
+                    const { data: subData } = await applySupabaseWorkspaceFilter(
+                        (supabase as any)
+                            .from('writing_submissions')
+                            .select('*')
+                            .eq('user_id', userId)
+                    )
                         .order('created_at', { ascending: false })
                         .limit(50);
                     if (subData && subData.length > 0) {
                         dbRows = [...dbRows, ...subData];
-                    }
-                } catch {
-                    // non-blocking
-                }
-
-                // 3. Query Supabase exam_attempts table
-                try {
-                    const { data: examData } = await (supabase as any)
-                        .from('exam_attempts')
-                        .select('*')
-                        .eq('module', 'writing')
-                        .eq('user_id', userId)
-                        .order('created_at', { ascending: false })
-                        .limit(50);
-                    if (examData && examData.length > 0) {
-                        dbRows = [...dbRows, ...examData];
                     }
                 } catch {
                     // non-blocking
@@ -138,7 +115,7 @@ export const WritingHistoryMatrix: React.FC<WritingHistoryMatrixProps> = ({ modu
                         const isGen = row.is_general != null
                             ? Boolean(row.is_general)
                             : (row.module_type === 'general' || row.category === 'general' || (row.task1_prompt || '').toLowerCase().includes('letter'));
-                        const band = Number(row.overall_band || row.band_score || 6.5);
+                        const band = Number(row.teacher_override_band || row.overall_band || row.band_score || 6.5);
                         const essay = row.task2_response || row.task1_response || row.essay_text || '';
                         const wordCount = row.word_count || row.task2_word_count || row.task1_word_count || (essay ? essay.trim().split(/\s+/).filter(Boolean).length : 285);
                         const title = (book && test)
@@ -190,7 +167,11 @@ export const WritingHistoryMatrix: React.FC<WritingHistoryMatrixProps> = ({ modu
                                 { label: 'Task 1', band: evaluation?.task1?.band || band },
                                 { label: 'Task 2', band: evaluation?.task2?.band || band },
                             ],
-                        };
+                            teacher_override_band: row.teacher_override_band ?? null,
+                            teacher_feedback: row.teacher_feedback ?? null,
+                            reviewed_by_email: row.reviewed_by_email ?? null,
+                            review_status: row.review_status ?? 'ai_graded',
+                        } as any;
                     });
 
                     const seen = new Set(mappedDb.map((d) => String(d.id)));
@@ -364,9 +345,16 @@ export const WritingHistoryMatrix: React.FC<WritingHistoryMatrixProps> = ({ modu
 
                                         {/* 5. OVERALL BAND */}
                                         <td className="px-4 py-3.5 text-xs align-middle">
-                                            <span className={`font-bold font-mono text-sm ${a.band >= 7.0 ? 'text-emerald-400' : a.band >= 6.0 ? 'text-amber-400' : 'text-rose-400'}`}>
-                                                {a.band.toFixed(1)}
-                                            </span>
+                                            <div className="flex flex-col gap-1">
+                                                <span className={`font-bold font-mono text-sm ${a.band >= 7.0 ? 'text-emerald-400' : a.band >= 6.0 ? 'text-amber-400' : 'text-rose-400'}`}>
+                                                    {a.band.toFixed(1)}
+                                                </span>
+                                                {(a as any).teacher_override_band != null && (
+                                                    <span className="inline-flex items-center w-fit px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
+                                                        Teacher Verified
+                                                    </span>
+                                                )}
+                                            </div>
                                         </td>
 
                                         {/* 6. CRITERIA STATUS */}

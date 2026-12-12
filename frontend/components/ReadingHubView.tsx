@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { toast } from 'sonner';
 import IELTSReadingExam from './enterprise/ielts/IELTSReadingExam';
+import PaperEssayScanner from './enterprise/ielts/PaperEssayScanner';
 import ModuleHistorySection from './enterprise/history/ModuleHistorySection';
 import ExamLauncherFlow from './onboarding/ExamLauncherFlow';
 
@@ -208,6 +208,7 @@ export default function ReadingHubView({ userEmail, onExamStateChange }: Reading
   const [activeTab, setActiveTab] = useState<'academic' | 'general'>('academic');
   const [expandedSeriesId, setExpandedSeriesId] = useState<string | null>(null);
   const [showExam, setShowExam] = useState<boolean>(false);
+  const [showCustomScanModal, setShowCustomScanModal] = useState<boolean>(false);
   const [examSourceType, setExamSourceType] = useState<'cambridge' | 'mock_series'>('cambridge');
   const [examBookNumber, setExamBookNumber] = useState<number>(18);
   const [examTestNumber, setExamTestNumber] = useState<number>(1);
@@ -460,7 +461,7 @@ export default function ReadingHubView({ userEmail, onExamStateChange }: Reading
                     </p>
                   </div>
                   <button
-                    onClick={() => toast.info('Custom AI Reading Grading is in private beta.')}
+                    onClick={() => setShowCustomScanModal(true)}
                     className="bg-red-500 hover:bg-red-600 text-white font-bold px-6 py-3 rounded-2xl transition-all shadow-lg shadow-red-500/20 whitespace-nowrap flex-shrink-0"
                   >
                     Start Custom Grading
@@ -488,6 +489,24 @@ export default function ReadingHubView({ userEmail, onExamStateChange }: Reading
             </section>
         </div>
       </div>
+
+      {showCustomScanModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setShowCustomScanModal(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] rounded-2xl overflow-hidden border border-zinc-800 bg-neutral-950 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PaperEssayScanner
+              defaultTaskType="task2"
+              contextLabel="READING HUB · CAMERA / IMAGE OCR & CUSTOM AI SCAN"
+              onClose={() => setShowCustomScanModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

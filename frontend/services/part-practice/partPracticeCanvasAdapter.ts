@@ -78,7 +78,7 @@ export function adaptReadingPartPractice(
     scopedPassage = parseInt(match[1], 10);
   }
 
-  const partTitle = (attempt as any).part_title || attempt.scoped_target || `Passage ${scopedPassage}`;
+  const partTitle = (attempt as any).part_title || attempt.scoped_target || attempt.drill_name || `Passage ${scopedPassage}`;
 
   return {
     isModal,
@@ -110,7 +110,7 @@ export function adaptListeningPartPractice(
     scopedPart = parseInt(match[1], 10);
   }
 
-  const partTitle = (attempt as any).part_title || attempt.scoped_target || `Part ${scopedPart}`;
+  const partTitle = (attempt as any).part_title || attempt.scoped_target || attempt.drill_name || `Part ${scopedPart}`;
 
   return {
     isModal,

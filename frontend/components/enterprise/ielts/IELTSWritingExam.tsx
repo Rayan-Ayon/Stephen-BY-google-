@@ -2,6 +2,8 @@
 import React, { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '../../../supabaseClient';
+import { API_BASE_URL, parseApiError } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceHeaders, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import {
     TASK2_PROMPTS,
     buildSegments,
@@ -16,7 +18,7 @@ import {
     saveWritingEvaluation,
     buildSynthesizedEvaluation,
 } from '@/services/writing/writingEvaluationService';
-import { recordPartPracticeAttempt } from '@/services/part-practice/partPracticeHistoryService';
+import { recordPartPracticeAttempt, setActivePartPracticeContext } from '@/services/part-practice/partPracticeHistoryService';
 import IELTSLobbyCard from './IELTSLobbyCard';
 import IELTSExitModal from './IELTSExitModal';
 import IeltsExamOptionsModal from '../../exam/IeltsExamOptionsModal';
@@ -49,24 +51,42 @@ const writeDraft = (key: string, value: string) => {
 
 type TestState = 'lobby' | 'active' | 'saving' | 'evaluating' | 'completed';
 
+interface TextbookCitation {
+    id?: string;
+    book_title: string;
+    chapter: string;
+    page: number;
+    rule_category: string;
+    criterion_code?: string;
+    rule_title?: string;
+    exact_excerpt: string;
+    bad_example?: string;
+    good_example?: string;
+    matched_reason?: string;
+}
+
+interface TaskResultPayload {
+    prompt: string;
+    text: string;
+    wordCount: number;
+    band: number;
+    criteria: WritingCriteria;
+    criteriaDetails?: Record<string, any>;
+    strengths: string[];
+    improvements: string[];
+    grammarCorrections: Array<{ original: string; suggested: string; explanation?: string }>;
+    modelAnswer: { en: string; bn: string };
+    summary: string;
+    textbook_citations?: TextbookCitation[];
+}
+
 interface WritingResult {
-    task1: {
-        prompt: string; text: string; wordCount: number; band: number; criteria: WritingCriteria;
-        strengths: string[]; improvements: string[];
-        grammarCorrections: Array<{ original: string; suggested: string }>;
-        modelAnswer: { en: string; bn: string };
-        summary: string;
-    } | null;
-    task2: {
-        prompt: string; text: string; wordCount: number; band: number; criteria: WritingCriteria;
-        strengths: string[]; improvements: string[];
-        grammarCorrections: Array<{ original: string; suggested: string }>;
-        modelAnswer: { en: string; bn: string };
-        summary: string;
-    } | null;
+    task1: TaskResultPayload | null;
+    task2: TaskResultPayload | null;
     overallBand: number;
     feedback: { en: string; bn: string };
     date: string;
+    textbook_citations?: TextbookCitation[];
 }
 
 type WritingMode = 'full_mock' | 'task_2' | 'task_1_academic' | 'task_1_general';
@@ -83,6 +103,9 @@ interface IELTSWritingExamProps {
     moduleType?: 'academic' | 'general';
     mode?: 'full_mock' | 'part-practice';
     practicePart?: number;
+    attemptType?: 'part' | 'question_type';
+    drillName?: string;
+    questionTypeFilter?: string;
     onExit?: () => void;
 }
 
@@ -149,6 +172,9 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
     moduleType = 'academic',
     mode = 'full_mock',
     practicePart = 1,
+    attemptType = 'part',
+    drillName,
+    questionTypeFilter,
     onExit,
 }) => {
     const isPartPractice = mode === 'part-practice';
@@ -325,8 +351,9 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
 
+            const wsTag = getActiveWorkspaceTag();
             // ── Insert submission row ──
-            const { data: submission, error: subError } = await supabase
+            const { data: submission, error: subError } = await (supabase as any)
                 .from('writing_submissions')
                 .insert({
                     user_id: session?.user?.id ?? null,
@@ -343,6 +370,8 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     task2_word_count: showT2 ? t2WordCount : null,
                     overall_band: null,
                     evaluation: {},
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                 })
                 .select('id')
                 .single();
@@ -353,10 +382,11 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             }
             setSubmissionId(submission.id);
 
-            const response = await fetch('/api/ielts/evaluate', {
+            const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    ...getWorkspaceHeaders(),
                     ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
                 },
                 body: JSON.stringify({
@@ -372,51 +402,103 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     task1MinWords: 150,
                     task2MinWords: 250,
                     submissionId: submission.id,
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                 }),
             });
 
             if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                console.error("Evaluation API Error:", response.status, errorData);
-                throw new Error(errorData.detail || `API returned ${response.status}`);
+                const parsed = await parseApiError(response, 'Evaluation failed');
+                const errObj: any = new Error(parsed.message);
+                errObj.status = parsed.status;
+                errObj.code = parsed.code;
+                errObj.isServerBlocked = true;
+                throw errObj;
             }
             const data = await response.json();
             console.log("Live AI Response:", data);
 
-            const mapTask = (aiTask: any, promptText: string, essayText: string, wc: number) => {
+            const extractCriterionScore = (critObj: any, keys: string[], fallback: number): number => {
+                if (!critObj || typeof critObj !== 'object') return fallback;
+                for (const key of keys) {
+                    const raw = critObj[key];
+                    if (raw !== undefined && raw !== null) {
+                        if (typeof raw === 'number' && !Number.isNaN(raw)) return raw;
+                        if (typeof raw === 'object') {
+                            const nested = Number(raw.score ?? raw.band);
+                            if (!Number.isNaN(nested)) return nested;
+                        }
+                        const parsed = Number(raw);
+                        if (!Number.isNaN(parsed)) return parsed;
+                    }
+                }
+                return fallback;
+            };
+
+            const mapTask = (aiTask: any, promptText: string, essayText: string, wc: number): TaskResultPayload | null => {
                 if (!aiTask) return null;
+                const taskBand = typeof aiTask.band === 'number' && !Number.isNaN(aiTask.band)
+                    ? aiTask.band
+                    : (Number(aiTask.band) || 6.5);
+                const rawCriteria = aiTask.criteria ?? {};
+
                 return {
                     prompt: promptText,
                     text: essayText,
                     wordCount: wc,
-                    band: aiTask.band ?? 6.5,
+                    band: taskBand,
                     criteria: {
-                        taskAchievement: aiTask.criteria?.taskAchievement ?? 6.5,
-                        coherence: aiTask.criteria?.coherenceCohesion ?? 6.5,
-                        lexical: aiTask.criteria?.lexicalResource ?? 6.5,
-                        grammar: aiTask.criteria?.grammaticalRange ?? 6.5,
+                        taskAchievement: extractCriterionScore(
+                            rawCriteria,
+                            ['ta', 'tr', 'taskAchievement', 'task_achievement', 'taskResponse', 'task_response'],
+                            taskBand
+                        ),
+                        coherence: extractCriterionScore(
+                            rawCriteria,
+                            ['cc', 'coherenceCohesion', 'coherence_cohesion', 'coherence'],
+                            taskBand
+                        ),
+                        lexical: extractCriterionScore(
+                            rawCriteria,
+                            ['lr', 'lexicalResource', 'lexical_resource', 'lexical'],
+                            taskBand
+                        ),
+                        grammar: extractCriterionScore(
+                            rawCriteria,
+                            ['gra', 'grammaticalRange', 'grammatical_range', 'grammaticalAccuracy', 'grammatical_accuracy', 'grammar'],
+                            taskBand
+                        ),
                     },
+                    criteriaDetails: typeof rawCriteria === 'object' ? rawCriteria : undefined,
                     strengths: aiTask.strengths ?? [],
                     improvements: aiTask.improvements ?? [],
                     grammarCorrections: (aiTask.grammarCorrections ?? []).map((c: any) => ({
                         original: c.original ?? '',
-                        suggested: c.correction ?? '',
+                        suggested: c.correction ?? c.corrected ?? c.suggested ?? '',
+                        explanation: c.explanation ?? c.reason ?? '',
                     })),
                     modelAnswer: {
                         en: aiTask.modelAnswer?.en ?? '',
                         bn: aiTask.modelAnswer?.bn ?? '',
                     },
                     summary: aiTask.summary ?? '',
+                    textbook_citations: Array.isArray(aiTask.textbook_citations)
+                        ? aiTask.textbook_citations
+                        : (Array.isArray(data.textbook_citations) ? data.textbook_citations : []),
                 };
             };
 
+            const mappedTask1 = mapTask(data.task1, t1Prompt, t1Text, t1WordCount);
+            const mappedTask2 = mapTask(data.task2, t2Prompt, t2Text, t2WordCount);
             const evalResult: WritingResult = {
-                task1: mapTask(data.task1, t1Prompt, t1Text, t1WordCount),
-                task2: mapTask(data.task2, t2Prompt, t2Text, t2WordCount),
-                overallBand: data.overallBand ?? 7.0,
-                feedback: buildBilingual(data.overallBand ?? 7.0, count),
+                task1: mappedTask1,
+                task2: mappedTask2,
+                overallBand: data.overallBand ?? mappedTask2?.band ?? mappedTask1?.band ?? 6.5,
+                feedback: buildBilingual(data.overallBand ?? mappedTask2?.band ?? mappedTask1?.band ?? 6.5, count),
                 date: new Date().toLocaleString(),
+                textbook_citations: Array.isArray(data.textbook_citations) ? data.textbook_citations : [],
             };
+            setResultsTab(mappedTask1 ? 1 : 2);
             setResult(evalResult);
 
             const t1Band = evalResult.task1?.band;
@@ -457,6 +539,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     overallBand: computedOverall,
                     task1: evalResult.task1,
                     task2: evalResult.task2,
+                    textbook_citations: evalResult.textbook_citations ?? [],
                 },
                 tasks_data: {
                     task1: {
@@ -478,74 +561,95 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             if (isPartPractice) {
                 const isTask1 = (practicePart === 1) || (showT1 && !showT2);
                 const taskEval = isTask1 ? evalResult.task1 : evalResult.task2;
-                await recordPartPracticeAttempt({
-                    book_number: bookNumber || 17,
-                    test_number: testNumber || 1,
-                    module: 'writing',
-                    part_number: isTask1 ? 1 : 2,
-                    scoped_target: isTask1 ? 'Task 1 (Academic Report)' : 'Task 2 (Discursive Essay)',
-                    exam_title: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} — ${isTask1 ? 'Task 1' : 'Task 2'}`,
-                    drill_name: isTask1 ? 'Writing Task 1' : 'Writing Task 2',
-                    source_exam: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} Writing`,
-                    category: moduleType || 'academic',
-                    source_type: sourceType || 'cambridge',
-                    band_score: taskEval?.band || computedOverall || 6.5,
-                    raw_score: 0,
-                    total_questions: 1,
-                    accuracy_percentage: 100,
-                    time_spent_seconds: totalElapsedSeconds,
-                    status: 'TARGET',
-                    user_responses: {
-                        essay: isTask1 ? t1Text : t2Text,
-                        wordCount: isTask1 ? t1WordCount : t2WordCount,
-                    },
-                    detailed_results: {
-                        evaluation: taskEval,
-                        taskResponse: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
-                        coherenceCohesion: taskEval?.criteria?.coherence ?? taskEval?.band,
-                        lexicalResource: taskEval?.criteria?.lexical ?? taskEval?.band,
-                        grammaticalRange: taskEval?.criteria?.grammar ?? taskEval?.band,
-                        feedback: taskEval?.summary || 'Single-part practice evaluation completed.',
-                        corrections: taskEval?.grammarCorrections || [],
-                        candidate_essay: isTask1 ? t1Text : t2Text,
-                        four_pillars: {
-                            ta: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
-                            cc: taskEval?.criteria?.coherence ?? taskEval?.band,
-                            lr: taskEval?.criteria?.lexical ?? taskEval?.band,
-                            gra: taskEval?.criteria?.grammar ?? taskEval?.band,
-                        }
-                    },
-                });
-                setIsSubmitting(false);
-                setTestState('completed');
+                const resolvedDrillName = drillName || (isTask1 ? 'Writing Task 1' : 'Writing Task 2');
+                const resolvedScopedTarget = attemptType === 'question_type' && drillName
+                    ? drillName
+                    : (isTask1 ? 'Task 1 (Academic Report)' : 'Task 2 (Discursive Essay)');
+                try {
+                    await recordPartPracticeAttempt({
+                        attempt_type: attemptType || 'part',
+                        book_number: bookNumber || 17,
+                        test_number: testNumber || 1,
+                        module: 'writing',
+                        part_number: isTask1 ? 1 : 2,
+                        scoped_target: resolvedScopedTarget,
+                        exam_title: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} — ${isTask1 ? 'Task 1' : 'Task 2'}`,
+                        drill_name: resolvedDrillName,
+                        source_exam: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} Writing`,
+                        category: moduleType || 'academic',
+                        source_type: sourceType || 'cambridge',
+                        band_score: taskEval?.band || computedOverall || 6.5,
+                        raw_score: 0,
+                        total_questions: 1,
+                        accuracy_percentage: 100,
+                        time_spent_seconds: totalElapsedSeconds,
+                        status: 'TARGET',
+                        user_responses: {
+                            essay: isTask1 ? t1Text : t2Text,
+                            wordCount: isTask1 ? t1WordCount : t2WordCount,
+                        },
+                        detailed_results: {
+                            evaluation: taskEval,
+                            taskResponse: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
+                            coherenceCohesion: taskEval?.criteria?.coherence ?? taskEval?.band,
+                            lexicalResource: taskEval?.criteria?.lexical ?? taskEval?.band,
+                            grammaticalRange: taskEval?.criteria?.grammar ?? taskEval?.band,
+                            feedback: taskEval?.summary || 'Single-part practice evaluation completed.',
+                            corrections: taskEval?.grammarCorrections || [],
+                            candidate_essay: isTask1 ? t1Text : t2Text,
+                            four_pillars: {
+                                ta: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
+                                cc: taskEval?.criteria?.coherence ?? taskEval?.band,
+                                lr: taskEval?.criteria?.lexical ?? taskEval?.band,
+                                gra: taskEval?.criteria?.grammar ?? taskEval?.band,
+                            },
+                            textbook_citations: taskEval?.textbook_citations ?? evalResult.textbook_citations ?? [],
+                        },
+                        metadata: questionTypeFilter ? { question_type: questionTypeFilter } : undefined,
+                    });
+                } finally {
+                    setActivePartPracticeContext(null);
+                    setIsSubmitting(false);
+                    setTestState('completed');
+                }
                 return;
             }
 
             // 1. Persist to Supabase exam_attempts (module = 'writing')
-            try {
-                await (supabase as any).from('exam_attempts').insert({
-                    id: attemptId,
-                    user_id: session?.user?.id ?? null,
-                    module: 'writing',
-                    test_id: examId,
-                    book_number: Number(bookNumber),
-                    test_number: Number(testNumber),
-                    overall_band: computedOverall,
-                    status: 'COMPLETED',
-                    time_spent: formatDuration(totalElapsedSeconds),
-                    details: unifiedAttemptRecord,
-                    created_at: new Date().toISOString(),
-                });
-            } catch (attErr) {
-                console.warn('[WritingExam] exam_attempts insert warning:', attErr);
+            if (session?.user?.id) {
+                try {
+                    await (supabase as any).from('exam_attempts').insert({
+                        id: attemptId,
+                        user_id: session.user.id,
+                        user_email: candidateEmail ?? session.user.email ?? null,
+                        module: 'writing',
+                        category: moduleType,
+                        title: `Cambridge ${bookNumber} · Writing Test ${String(testNumber).padStart(2, '0')}`,
+                        test_id: examId,
+                        book_number: Number(bookNumber),
+                        test_number: Number(testNumber),
+                        band_score: computedOverall,
+                        status: 'COMPLETED',
+                        time_spent_seconds: totalElapsedSeconds,
+                        answers_payload: unifiedAttemptRecord,
+                        ai_evaluation: unifiedAttemptRecord.evaluation,
+                        org_id: wsTag.org_id,
+                        workspace_scope: wsTag.workspace_scope,
+                        created_at: new Date().toISOString(),
+                    });
+                } catch (attErr) {
+                    console.warn('[WritingExam] exam_attempts insert warning:', attErr);
+                }
             }
 
             // 2. Persist to user-scoped localStorage and dispatch custom event
             try {
                 const { data: { session } } = await supabase.auth.getSession();
-                const writingStorageKey = session?.user?.id
-                    ? `stephen_${session.user.id}_writing_attempts`
-                    : 'stephen_guest_writing_attempts';
+                const writingStorageKey = getWorkspaceScopedStorageKey(
+                    session?.user?.id
+                        ? `stephen_${session.user.id}_writing_attempts`
+                        : 'stephen_guest_writing_attempts'
+                );
                 const historyRaw = localStorage.getItem(writingStorageKey);
                 const historyList = historyRaw ? JSON.parse(historyRaw) : [];
                 historyList.unshift(unifiedAttemptRecord);
@@ -591,7 +695,13 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
 
             setIsSubmitting(false);
             setTestState('completed');
-        } catch (err) {
+        } catch (err: any) {
+            if (err?.isServerBlocked || err?.code === 'ORG_SUSPENDED' || err?.code === 'AI_CREDITS_EXHAUSTED' || err?.status === 402 || err?.status === 403 || err?.status === 429 || err?.status === 503) {
+                console.error('Evaluation blocked or AI service unavailable:', err);
+                toast.error(err?.message || 'Evaluation service unavailable. Please try again.');
+                setIsSubmitting(false);
+                return;
+            }
             console.error('Gemini evaluation failed, falling back to local grading:', err);
             toast.error('AI evaluation unavailable — using local grading');
 
@@ -633,6 +743,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 overallBand = t1Result.band;
             }
 
+            setResultsTab(t1Result ? 1 : 2);
             setResult({
                 task1: t1Result,
                 task2: t2Result,
@@ -687,54 +798,67 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             if (isPartPractice) {
                 const isTask1 = (practicePart === 1) || (showT1 && !showT2);
                 const taskEval = isTask1 ? t1Result : t2Result;
-                await recordPartPracticeAttempt({
-                    book_number: bookNumber || 17,
-                    test_number: testNumber || 1,
-                    module: 'writing',
-                    part_number: isTask1 ? 1 : 2,
-                    scoped_target: isTask1 ? 'Task 1 (Academic Report)' : 'Task 2 (Discursive Essay)',
-                    exam_title: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} — ${isTask1 ? 'Task 1' : 'Task 2'}`,
-                    drill_name: isTask1 ? 'Writing Task 1' : 'Writing Task 2',
-                    source_exam: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} Writing`,
-                    category: moduleType || 'academic',
-                    source_type: sourceType || 'cambridge',
-                    band_score: taskEval?.band || overallBand || 6.5,
-                    raw_score: 0,
-                    total_questions: 1,
-                    accuracy_percentage: 100,
-                    time_spent_seconds: totalElapsedSeconds,
-                    status: 'TARGET',
-                    user_responses: {
-                        essay: isTask1 ? t1Text : t2Text,
-                        wordCount: isTask1 ? t1WordCount : t2WordCount,
-                    },
-                    detailed_results: {
-                        evaluation: taskEval,
-                        taskResponse: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
-                        coherenceCohesion: taskEval?.criteria?.coherence ?? taskEval?.band,
-                        lexicalResource: taskEval?.criteria?.lexical ?? taskEval?.band,
-                        grammaticalRange: taskEval?.criteria?.grammar ?? taskEval?.band,
-                        feedback: taskEval?.summary || 'Single-part practice evaluation completed.',
-                        corrections: taskEval?.grammarCorrections || [],
-                        candidate_essay: isTask1 ? t1Text : t2Text,
-                        four_pillars: {
-                            ta: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
-                            cc: taskEval?.criteria?.coherence ?? taskEval?.band,
-                            lr: taskEval?.criteria?.lexical ?? taskEval?.band,
-                            gra: taskEval?.criteria?.grammar ?? taskEval?.band,
-                        }
-                    },
-                });
-                setIsSubmitting(false);
-                setTestState('completed');
+                const resolvedDrillName = drillName || (isTask1 ? 'Writing Task 1' : 'Writing Task 2');
+                const resolvedScopedTarget = attemptType === 'question_type' && drillName
+                    ? drillName
+                    : (isTask1 ? 'Task 1 (Academic Report)' : 'Task 2 (Discursive Essay)');
+                try {
+                    await recordPartPracticeAttempt({
+                        attempt_type: attemptType || 'part',
+                        book_number: bookNumber || 17,
+                        test_number: testNumber || 1,
+                        module: 'writing',
+                        part_number: isTask1 ? 1 : 2,
+                        scoped_target: resolvedScopedTarget,
+                        exam_title: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} — ${isTask1 ? 'Task 1' : 'Task 2'}`,
+                        drill_name: resolvedDrillName,
+                        source_exam: `Cambridge ${bookNumber || 17} Test ${testNumber || 1} Writing`,
+                        category: moduleType || 'academic',
+                        source_type: sourceType || 'cambridge',
+                        band_score: taskEval?.band || overallBand || 6.5,
+                        raw_score: 0,
+                        total_questions: 1,
+                        accuracy_percentage: 100,
+                        time_spent_seconds: totalElapsedSeconds,
+                        status: 'TARGET',
+                        user_responses: {
+                            essay: isTask1 ? t1Text : t2Text,
+                            wordCount: isTask1 ? t1WordCount : t2WordCount,
+                        },
+                        detailed_results: {
+                            evaluation: taskEval,
+                            taskResponse: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
+                            coherenceCohesion: taskEval?.criteria?.coherence ?? taskEval?.band,
+                            lexicalResource: taskEval?.criteria?.lexical ?? taskEval?.band,
+                            grammaticalRange: taskEval?.criteria?.grammar ?? taskEval?.band,
+                            feedback: taskEval?.summary || 'Single-part practice evaluation completed.',
+                            corrections: taskEval?.grammarCorrections || [],
+                            candidate_essay: isTask1 ? t1Text : t2Text,
+                            four_pillars: {
+                                ta: taskEval?.criteria?.taskAchievement ?? taskEval?.band,
+                                cc: taskEval?.criteria?.coherence ?? taskEval?.band,
+                                lr: taskEval?.criteria?.lexical ?? taskEval?.band,
+                                gra: taskEval?.criteria?.grammar ?? taskEval?.band,
+                            },
+                            textbook_citations: [],
+                        },
+                        metadata: questionTypeFilter ? { question_type: questionTypeFilter } : undefined,
+                    });
+                } finally {
+                    setActivePartPracticeContext(null);
+                    setIsSubmitting(false);
+                    setTestState('completed');
+                }
                 return;
             }
 
             try {
                 const { data: { session } } = await supabase.auth.getSession();
-                const writingStorageKey = session?.user?.id
-                    ? `stephen_${session.user.id}_writing_attempts`
-                    : 'stephen_guest_writing_attempts';
+                const writingStorageKey = getWorkspaceScopedStorageKey(
+                    session?.user?.id
+                        ? `stephen_${session.user.id}_writing_attempts`
+                        : 'stephen_guest_writing_attempts'
+                );
                 const historyRaw = localStorage.getItem(writingStorageKey);
                 const historyList = historyRaw ? JSON.parse(historyRaw) : [];
                 historyList.unshift(fbAttemptRecord);
@@ -788,6 +912,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
         setShowSubmitModal(false);
         onActiveChange?.(false);
         if (isPartPractice && onExit) {
+            setActivePartPracticeContext(null);
             onExit();
             return;
         }
@@ -818,12 +943,13 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
     }
 
     const overallBand = result?.overallBand ?? 7.5;
-    const activeTaskData = resultsTab === 1 ? result?.task1 : result?.task2;
+    const activeTaskData = resultsTab === 1 ? (result?.task1 ?? result?.task2) : (result?.task2 ?? result?.task1);
+    const activeFallbackBand = activeTaskData?.band ?? overallBand;
     const criteriaScores = {
-        task: activeTaskData?.criteria.taskAchievement ?? 7.5,
-        coherence: activeTaskData?.criteria.coherence ?? 7.0,
-        lexical: activeTaskData?.criteria.lexical ?? 8.0,
-        grammar: activeTaskData?.criteria.grammar ?? 7.5,
+        task: activeTaskData?.criteria?.taskAchievement ?? activeFallbackBand,
+        coherence: activeTaskData?.criteria?.coherence ?? activeFallbackBand,
+        lexical: activeTaskData?.criteria?.lexical ?? activeFallbackBand,
+        grammar: activeTaskData?.criteria?.grammar ?? activeFallbackBand,
     };
 
     if (testState === 'saving' || testState === 'evaluating') {
@@ -1055,6 +1181,51 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                                         </div>
                                     )}
                                 </div>
+
+                                {/* Textbook RAG Citations */}
+                                {(activeTaskData?.textbook_citations?.length ?? 0) > 0 && (
+                                    <div className="bg-[#15181E] border border-[#222732] rounded-2xl p-5 shadow-xl space-y-3">
+                                        <div className="flex items-center justify-between pb-2 border-b border-[#222732]">
+                                            <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                                                <span>📚</span> Grounded Textbook Citations
+                                            </h4>
+                                            <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                                                {activeTaskData!.textbook_citations!.length} References
+                                            </span>
+                                        </div>
+                                        <div className="space-y-2 max-h-[240px] overflow-y-auto custom-scrollbar pr-1">
+                                            {activeTaskData!.textbook_citations!.map((cit, i) => (
+                                                <div key={cit.id || i} className="rounded-xl border border-[#222732] bg-[#0D0F12] p-3 text-xs space-y-1.5">
+                                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                        <span className="text-[10px] font-bold text-amber-400">
+                                                            {cit.book_title} · {cit.chapter}, p.{cit.page}
+                                                        </span>
+                                                        <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#15181E] text-slate-300 border border-[#222732]">
+                                                            {cit.criterion_code || cit.rule_category}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-slate-300 text-[11px] leading-relaxed">{cit.exact_excerpt}</p>
+                                                    {(cit.bad_example || cit.good_example) && (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-[10px]">
+                                                            {cit.bad_example && (
+                                                                <div className="p-2 rounded bg-rose-950/30 border border-rose-900/40 text-rose-300">
+                                                                    <span className="font-bold block uppercase text-[9px] text-rose-400">Avoid</span>
+                                                                    {cit.bad_example}
+                                                                </div>
+                                                            )}
+                                                            {cit.good_example && (
+                                                                <div className="p-2 rounded bg-emerald-950/30 border border-emerald-900/40 text-emerald-300">
+                                                                    <span className="font-bold block uppercase text-[9px] text-emerald-400">Band 8+ Fix</span>
+                                                                    {cit.good_example}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
 
                                 {/* Strengths and Improvements */}
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -3,6 +3,26 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronLeftIcon, ChevronRightIcon, PlayIcon, XIcon } from './icons';
 import { supabase } from '@/lib/supabaseClient';
 import { StudyPlanOnboardingWizard } from './study-plan/StudyPlanOnboardingWizard';
+import { API_BASE_URL } from '@/src/config/api';
+import { getWorkspaceHeaders, getWorkspaceQueryParams } from '@/workspaceContext';
+import {
+  fetchAllStudentActivity,
+  parseLocalIsoDate,
+  subscribeToActivityUpdates,
+} from '@/services/streakService';
+
+function cleanDisplayText(raw: string | undefined | null, fallback: string): string {
+  if (!raw || typeof raw !== 'string') return fallback;
+  const trimmed = raw.replace(/^```[a-zA-Z]*\s*/i, '').replace(/```/g, '').trim();
+  if (!trimmed) return fallback;
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    return fallback;
+  }
+  if (/(\blorem\s+ipsum\b|\bplaceholder\b|\btbd\b|\btodo\b)/i.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -163,39 +183,57 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     setLoading(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-      const res = await fetch(`${API_BASE}/api/study-plan/active`, {
-        headers: {
-          Authorization: `Bearer ${session?.access_token || ''}`,
-        },
-      });
+      const tzOffset = new Date().getTimezoneOffset();
+      const [planRes, activityRes] = await Promise.allSettled([
+        fetch(`${API_BASE_URL}/api/study-plan/active?tz_offset_minutes=${tzOffset}&${getWorkspaceQueryParams()}`, {
+          headers: {
+            ...getWorkspaceHeaders(),
+            Authorization: `Bearer ${session?.access_token || ''}`,
+          },
+        }),
+        fetchAllStudentActivity(),
+      ]);
 
-      if (!res.ok) {
+      const clientStreak = activityRes.status === 'fulfilled'
+        ? activityRes.value.summary.currentStreak
+        : 0;
+
+      if (planRes.status !== 'fulfilled' || !planRes.value.ok) {
         setHasPlan(false);
         setPlan(null);
         setTasks([]);
+        setMetrics(prev => ({ ...prev, day_streak: clientStreak }));
         return;
       }
 
-      const data = await res.json();
+      const data = await planRes.value.json();
       if (data?.has_plan && data.plan) {
         setHasPlan(true);
-        setPlan(data.plan);
-        const taskList: StudyPlanTaskRecord[] = data.tasks || [];
+        setPlan({
+          ...data.plan,
+          phase_name: cleanDisplayText(data.plan.phase_name, `Roadmap to Band ${data.plan.target_band || 7.5}`),
+        });
+        const taskList: StudyPlanTaskRecord[] = (data.tasks || []).map((t: StudyPlanTaskRecord) => ({
+          ...t,
+          title: cleanDisplayText(t.title, `${normalizeSkill(t.module)} Focused Practice`),
+          subtitle: cleanDisplayText(t.subtitle, `Target Band ${data.plan.target_band || 7.5}`),
+          notes_bangla: cleanDisplayText(t.notes_bangla, `${normalizeSkill(t.module)} মডিউলের ভুল বিশ্লেষণ ও অনুশীলন।`),
+          video_title: cleanDisplayText(t.video_title, `IELTS ${normalizeSkill(t.module)} Strategy`),
+        }));
         setTasks(taskList);
-        setMetrics(data.metrics || {
-          completed_tasks: 0,
-          total_tasks: taskList.length,
-          progress_percentage: 0,
-          day_streak: 0,
+        const backendStreak = Number(data.metrics?.day_streak || 0);
+        setMetrics({
+          completed_tasks: data.metrics?.completed_tasks ?? 0,
+          total_tasks: data.metrics?.total_tasks ?? taskList.length,
+          progress_percentage: data.metrics?.progress_percentage ?? 0,
+          day_streak: Math.max(backendStreak, clientStreak),
         });
 
-        // Set calendar to first task date or today
+        // Set calendar to first task date or today in local timezone
         if (taskList.length > 0) {
           const firstDateStr = taskList[0].scheduled_date;
-          const firstD = new Date(firstDateStr);
-          if (!isNaN(firstD.getTime())) {
-            // Keep current view if within bounds, else jump to task start
+          const firstD = parseLocalIsoDate(firstDateStr);
+          if (firstD && !isNaN(firstD.getTime())) {
             setCurrentYear(firstD.getFullYear());
             setCurrentMonth(firstD.getMonth());
           }
@@ -215,6 +253,9 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
 
   useEffect(() => {
     fetchActivePlan();
+    return subscribeToActivityUpdates(() => {
+      fetchActivePlan();
+    });
   }, [fetchActivePlan]);
 
   // Tasks grouped by "YYYY-MM-DD"
@@ -318,11 +359,12 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     setIsToggling(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-      const res = await fetch(`${API_BASE}/api/study-plan/tasks/${taskId}/toggle`, {
+      const tzOffset = new Date().getTimezoneOffset();
+      const res = await fetch(`${API_BASE_URL}/api/study-plan/tasks/${taskId}/toggle?tz_offset_minutes=${tzOffset}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          ...getWorkspaceHeaders(),
           Authorization: `Bearer ${session?.access_token || ''}`,
         },
         body: JSON.stringify({ is_completed: newCompleted }),
@@ -349,8 +391,15 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
             ...prev,
             completed_tasks: newCompletedCount,
             progress_percentage: Math.round((newCompletedCount / total) * 100 * 10) / 10,
+            day_streak: typeof resData.day_streak === 'number'
+              ? resData.day_streak
+              : Math.max(prev.day_streak, newCompleted ? 1 : prev.day_streak),
           };
         });
+
+        window.dispatchEvent(new CustomEvent('stephen_activity_updated', {
+          detail: { taskId, is_completed: newCompleted },
+        }));
       }
     } catch (e) {
       console.error('[STUDY_PLAN] Error toggling task:', e);
@@ -365,12 +414,17 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     if (!actionRoute) return;
 
     if (onNavigate) {
-      // Map routes to internal navigation keys
-      if (actionRoute.includes('reading')) onNavigate('reading_hub');
-      else if (actionRoute.includes('speaking')) onNavigate('ai_speaking_partner');
-      else if (actionRoute.includes('rewriter') || actionRoute.includes('writing')) onNavigate('ai_rewriter');
-      else if (actionRoute.includes('practice') || actionRoute.includes('part')) onNavigate('part_practice');
-      else onNavigate(actionRoute.replace('/', ''));
+      const route = actionRoute.toLowerCase();
+      if (route.includes('full-mock') || route.includes('full_mock')) onNavigate('full_cambridge_mock');
+      else if (route.includes('spaced')) onNavigate('spaced_repetition');
+      else if (route.includes('listening')) onNavigate('listening_engine');
+      else if (route.includes('reading')) onNavigate('reading_hub');
+      else if (route.includes('speaking-partner') || route.includes('speaking_partner') || route.includes('partner')) onNavigate('ai_speaking_partner');
+      else if (route.includes('speaking')) onNavigate('speaking_studio');
+      else if (route.includes('rewriter')) onNavigate('ai_rewriter');
+      else if (route.includes('writing')) onNavigate('writing_lab');
+      else if (route.includes('practice') || route.includes('part')) onNavigate('part_practice');
+      else onNavigate(actionRoute.replace(/^\//, ''));
     } else {
       window.location.href = actionRoute;
     }
@@ -624,9 +678,9 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
 
               {/* Modal Header */}
               {(() => {
-                const sDate = new Date(selectedTask.scheduled_date);
-                const dayName = isNaN(sDate.getTime()) ? '' : sDate.toLocaleDateString('en-US', { weekday: 'long' });
-                const dateStr = isNaN(sDate.getTime()) ? selectedTask.scheduled_date : sDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+                const sDate = parseLocalIsoDate(selectedTask.scheduled_date);
+                const dayName = !sDate || isNaN(sDate.getTime()) ? '' : sDate.toLocaleDateString('en-US', { weekday: 'long' });
+                const dateStr = !sDate || isNaN(sDate.getTime()) ? selectedTask.scheduled_date : sDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
                 const skill = normalizeSkill(selectedTask.module);
 
                 return (

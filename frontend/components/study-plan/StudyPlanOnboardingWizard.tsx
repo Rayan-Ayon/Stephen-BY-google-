@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { API_BASE_URL, parseApiError } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceHeaders } from '@/workspaceContext';
 
 interface WizardProps {
   onPlanCreated: () => void;
@@ -24,6 +26,7 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
   const [targetBand, setTargetBand] = useState<number>(initialValues?.target_band ?? 7.5);
   const [examType, setExamType] = useState<string>(initialValues?.exam_type ?? 'academic');
   const [durationWeeks, setDurationWeeks] = useState<number>(initialValues?.duration_weeks ?? 4);
+  const [targetExamDate, setTargetExamDate] = useState<string>('');
   const [dailyMinutes, setDailyMinutes] = useState<number>(initialValues?.daily_minutes ?? 45);
   const [weakAreas, setWeakAreas] = useState<string[]>(
     initialValues?.weak_areas && initialValues.weak_areas.length > 0
@@ -47,11 +50,11 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
         data: { session },
       } = await supabase.auth.getSession();
 
-      const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-      const res = await fetch(`${API_BASE}/api/study-plan/generate`, {
+      const res = await fetch(`${API_BASE_URL}/api/study-plan/generate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...getWorkspaceHeaders(),
           Authorization: `Bearer ${session?.access_token || ''}`,
         },
         body: JSON.stringify({
@@ -60,23 +63,16 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
           exam_type: examType,
           duration_weeks: durationWeeks,
           daily_minutes: dailyMinutes,
+          target_exam_date: targetExamDate || null,
           weak_areas: weakAreas,
+          tz_offset_minutes: new Date().getTimezoneOffset(),
+          ...getActiveWorkspaceTag(),
         }),
       });
 
       if (!res.ok) {
-        const errJson = await res.json().catch(() => null);
-        let message = errJson?.detail;
-        if (!message) {
-          if (res.status === 401) {
-            message = 'Authentication session expired or missing token. Please sign in again.';
-          } else if (res.status === 404) {
-            message = 'Endpoint /api/study-plan/generate not found (404). Please ensure the backend server has reloaded.';
-          } else {
-            message = `Server responded with status ${res.status}.`;
-          }
-        }
-        throw new Error(typeof message === 'string' ? message : JSON.stringify(message));
+        const parsed = await parseApiError(res, 'Failed to generate study plan');
+        throw new Error(parsed.message);
       }
 
       onPlanCreated();
@@ -208,9 +204,12 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                         <button
                           key={d.val}
                           type="button"
-                          onClick={() => setDurationWeeks(d.val)}
+                          onClick={() => {
+                            setDurationWeeks(d.val);
+                            setTargetExamDate('');
+                          }}
                           className={`py-2 text-xs font-semibold rounded-lg border transition-all ${
-                            durationWeeks === d.val
+                            durationWeeks === d.val && !targetExamDate
                               ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400'
                               : 'bg-[#101217] border-zinc-800 text-zinc-400 hover:text-zinc-200'
                           }`}
@@ -219,6 +218,34 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                         </button>
                       ))}
                     </div>
+                  </div>
+                  <div>
+                    <label className="text-xs text-zinc-400 mb-2 block">
+                      Target Exam Date <span className="text-zinc-500">(optional)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={targetExamDate}
+                      min={(() => {
+                        const now = new Date();
+                        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                      })()}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTargetExamDate(val);
+                        if (val) {
+                          const [y, m, day] = val.split('-').map(Number);
+                          const targetDt = new Date(y, m - 1, day);
+                          const todayDt = new Date();
+                          todayDt.setHours(0, 0, 0, 0);
+                          const diffDays = Math.ceil((targetDt.getTime() - todayDt.getTime()) / (1000 * 60 * 60 * 24));
+                          if (diffDays > 0) {
+                            setDurationWeeks(Math.min(24, Math.max(1, Math.ceil(diffDays / 7))));
+                          }
+                        }
+                      }}
+                      className="w-full py-2 px-3 text-xs rounded-lg border border-zinc-800 bg-[#101217] text-zinc-200 focus:outline-none focus:border-emerald-500"
+                    />
                   </div>
                   <div>
                     <label className="text-xs text-zinc-400 mb-2 block">

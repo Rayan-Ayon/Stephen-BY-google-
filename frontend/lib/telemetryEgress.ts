@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabaseClient';
+import { getActiveWorkspaceTag, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 
 export interface ExamAttemptPayload {
   testId: string;
@@ -31,7 +32,12 @@ export interface SpeakingSessionPayload {
   session_id?: string;
   audio_url?: string;
   transcript?: Array<{ sender: 'user' | 'ai'; text: string }> | string;
-  band_score?: number;
+  messages?: Array<{ id?: string | number; sender?: string; role?: string; text: string; timestamp?: string }>;
+  persona?: { id: string; name: string; avatar: string; color: string; voice?: string };
+  started_at?: string;
+  ended_at?: string;
+  full_evaluation?: any;
+  band_score?: number | null;
   sub_scores?: {
     fluency?: number;
     pronunciation?: number;
@@ -44,7 +50,7 @@ export interface SpeakingSessionPayload {
   pronunciationScore?: number;
   lexicalScore?: number;
   grammarScore?: number;
-  overallBand?: number;
+  overallBand?: number | null;
   studentName?: string;
   userId?: string;
 }
@@ -85,6 +91,7 @@ export async function recordExamAttempt(payload: ExamAttemptPayload) {
         : 'Reading Practice'
     );
 
+    const wsTag = getActiveWorkspaceTag();
     const row = {
       test_id: payload.testId,
       module: payload.module,
@@ -99,13 +106,15 @@ export async function recordExamAttempt(payload: ExamAttemptPayload) {
       book_number: payload.bookNumber,
       test_number: payload.testNumber,
       category: payload.category || 'academic',
+      org_id: wsTag.org_id,
+      workspace_scope: wsTag.workspace_scope,
       ...(resolvedUserId ? { user_id: resolvedUserId } : {})
     };
 
     // Fallback local cache for instant retrieval & offline resilience
     try {
       const userPrefix = resolvedUserId ? `${resolvedUserId}_` : '';
-      const cacheKey = `exam_attempts_${userPrefix}${payload.module}_${payload.testId}`;
+      const cacheKey = getWorkspaceScopedStorageKey(`exam_attempts_${userPrefix}${payload.module}_${payload.testId}`);
       const cachedRecord = {
         id: `local-att-${Date.now()}`,
         ...row,
@@ -115,7 +124,7 @@ export async function recordExamAttempt(payload: ExamAttemptPayload) {
         created_at: new Date().toISOString()
       };
       localStorage.setItem(cacheKey, JSON.stringify(cachedRecord));
-      localStorage.setItem(`latest_${userPrefix}${payload.module}_attempt`, JSON.stringify(cachedRecord));
+      localStorage.setItem(getWorkspaceScopedStorageKey(`latest_${userPrefix}${payload.module}_attempt`), JSON.stringify(cachedRecord));
     } catch {}
 
     const { data, error } = await (supabase as any)
@@ -286,42 +295,85 @@ export async function uploadSpeakingSession(payload: SpeakingSessionPayload) {
       }
     }
 
-    const sessionId = payload.session_id || `session_${Date.now()}`;
+    const sessionId = payload.session_id || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `session_${Date.now()}`);
     const transcriptText = typeof payload.transcript === 'string'
       ? payload.transcript
       : Array.isArray(payload.transcript)
         ? payload.transcript.map(t => `${t.sender === 'ai' ? 'Mohona (Examiner)' : 'Candidate'}: ${t.text}`).join('\n')
         : JSON.stringify(payload.transcript || '');
 
-    const bandScore = payload.band_score ?? payload.overallBand ?? 6.5;
+    const rawBand = payload.band_score ?? payload.overallBand ?? payload.full_evaluation?.overallBand ?? null;
+    const bandScore = rawBand != null && !Number.isNaN(Number(rawBand)) && Number(rawBand) > 0
+      ? Number(rawBand)
+      : null;
     const subScores = payload.sub_scores || {
-      fluency: payload.fluencyScore,
-      pronunciation: payload.pronunciationScore,
-      lexical: payload.lexicalScore,
-      grammar: payload.grammarScore,
+      fluency: payload.fluencyScore ?? payload.full_evaluation?.fluency,
+      pronunciation: payload.pronunciationScore ?? payload.full_evaluation?.pronunciation,
+      lexical: payload.lexicalScore ?? payload.full_evaluation?.lexical,
+      grammar: payload.grammarScore ?? payload.full_evaluation?.grammar,
     };
     const durationSeconds = payload.duration_seconds || 0;
 
     const isUUID = (str?: string) => Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str));
     const validUserId = isUUID(resolvedUserId) ? resolvedUserId : undefined;
+    const validRowUuid = isUUID(sessionId) ? sessionId : undefined;
 
+    // Preserve any existing evaluation fields when updating the session row
+    let mergedRawFeedback: Record<string, any> = {
+      session_id: sessionId,
+      audio_url: payload.audioBlobOrUrl || payload.audio_url ? finalAudioUrl : null,
+      duration_seconds: durationSeconds,
+      started_at: payload.started_at || null,
+      ended_at: payload.ended_at || new Date().toISOString(),
+      persona: payload.persona || null,
+      messages: payload.messages || null,
+      sub_scores: subScores,
+      full_evaluation: payload.full_evaluation || null,
+      student_name: resolvedName || 'Speaking Candidate',
+    };
+
+    if (validUserId && validRowUuid) {
+      try {
+        const { data: existingRow } = await (supabase as any)
+          .from('speaking_submissions')
+          .select('id, raw_json_feedback, overall_band, fluency_score, pronunciation_score, lexical_score, grammar_score')
+          .eq('id', validRowUuid)
+          .maybeSingle();
+
+        if (existingRow) {
+          const prevFeedback = (existingRow.raw_json_feedback && typeof existingRow.raw_json_feedback === 'object')
+            ? existingRow.raw_json_feedback
+            : {};
+          mergedRawFeedback = {
+            ...prevFeedback,
+            ...mergedRawFeedback,
+            full_evaluation: payload.full_evaluation || prevFeedback.full_evaluation || null,
+            messages: (payload.messages && payload.messages.length > 0) ? payload.messages : (prevFeedback.messages || null),
+            persona: payload.persona || prevFeedback.persona || null,
+            started_at: payload.started_at || prevFeedback.started_at || null,
+            ended_at: payload.ended_at || prevFeedback.ended_at || new Date().toISOString(),
+          };
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
+    const wsTag = getActiveWorkspaceTag();
     // Target schema: public.speaking_submissions
     const submissionsRow: Record<string, any> = {
+      ...(validRowUuid ? { id: validRowUuid } : {}),
       overall_band: bandScore,
-      fluency_score: subScores.fluency ? Number(subScores.fluency) : null,
-      pronunciation_score: subScores.pronunciation ? Number(subScores.pronunciation) : null,
-      lexical_score: subScores.lexical ? Number(subScores.lexical) : null,
-      grammar_score: subScores.grammar ? Number(subScores.grammar) : null,
+      fluency_score: subScores.fluency != null ? Number(subScores.fluency) : null,
+      pronunciation_score: subScores.pronunciation != null ? Number(subScores.pronunciation) : null,
+      lexical_score: subScores.lexical != null ? Number(subScores.lexical) : null,
+      grammar_score: subScores.grammar != null ? Number(subScores.grammar) : null,
       transcript: transcriptText,
       question_prompt: 'IELTS Speaking Partner Session',
-      raw_json_feedback: {
-        session_id: sessionId,
-        audio_url: finalAudioUrl,
-        duration_seconds: durationSeconds,
-        sub_scores: subScores,
-        student_name: resolvedName || 'Speaking Candidate',
-      },
-      created_at: new Date().toISOString()
+      raw_json_feedback: mergedRawFeedback,
+      org_id: wsTag.org_id,
+      workspace_scope: wsTag.workspace_scope,
+      created_at: payload.ended_at || new Date().toISOString(),
     };
 
     if (validUserId) {
@@ -331,10 +383,15 @@ export async function uploadSpeakingSession(payload: SpeakingSessionPayload) {
       submissionsRow.user_email = resolvedEmail;
     }
 
-    const { data, error } = await (supabase as any)
-      .from('speaking_submissions')
-      .insert([submissionsRow])
-      .select();
+    const { data, error } = validRowUuid
+      ? await (supabase as any)
+          .from('speaking_submissions')
+          .upsert([submissionsRow], { onConflict: 'id' })
+          .select()
+      : await (supabase as any)
+          .from('speaking_submissions')
+          .insert([submissionsRow])
+          .select();
 
     if (error) {
       console.warn('[TELEMETRY] Note on speaking_submissions insert:', error.message || error);

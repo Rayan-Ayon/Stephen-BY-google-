@@ -20,6 +20,11 @@ import {
   FileText
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import {
+  applySupabaseWorkspaceFilter,
+  getActiveWorkspaceTag,
+  getWorkspaceScopedStorageKey,
+} from '@/workspaceContext';
 import StudentDisputeButtonAndModal from './StudentDisputeButtonAndModal';
 import { rawToBand } from './ieltsShared';
 import tapescriptsData from '../../../data/listening_tapescripts.json';
@@ -492,12 +497,14 @@ export const ListeningAnalysisModal: React.FC<ListeningAnalysisModalProps> = ({
         }
 
         if (!attemptRow && currentUserId) {
-          const { data } = await (supabase as any)
-            .from('exam_attempts')
-            .select('*')
-            .eq('module', 'listening')
-            .eq('test_id', standardUuid)
-            .eq('user_id', currentUserId)
+          const { data } = await applySupabaseWorkspaceFilter(
+            (supabase as any)
+              .from('exam_attempts')
+              .select('*')
+              .eq('module', 'listening')
+              .eq('test_id', standardUuid)
+              .eq('user_id', currentUserId)
+          )
             .order('created_at', { ascending: false })
             .limit(1)
             .maybeSingle();
@@ -507,9 +514,15 @@ export const ListeningAnalysisModal: React.FC<ListeningAnalysisModalProps> = ({
         // Resilient fallback from localStorage if Supabase attempt is unpopulated
         if (!attemptRow) {
           try {
-            const cached = (attemptId ? localStorage.getItem(`listening_attempt_${attemptId}`) : null) ||
-                           localStorage.getItem(`latest_listening_attempt_${standardUuid}`) ||
-                           localStorage.getItem('latest_listening_attempt');
+            const userPrefix = currentUserId ? `${currentUserId}_` : '';
+            const isPersonal = getActiveWorkspaceTag().workspace_scope === 'personal';
+            const cached =
+              (attemptId ? localStorage.getItem(getWorkspaceScopedStorageKey(`listening_attempt_${userPrefix}${attemptId}`)) : null) ||
+              localStorage.getItem(getWorkspaceScopedStorageKey(`latest_listening_attempt_${userPrefix}${standardUuid}`)) ||
+              localStorage.getItem(getWorkspaceScopedStorageKey(`latest_listening_attempt_${userPrefix}`)) ||
+              (isPersonal && attemptId ? localStorage.getItem(`listening_attempt_${attemptId}`) : null) ||
+              (isPersonal ? localStorage.getItem(`latest_listening_attempt_${standardUuid}`) : null) ||
+              (isPersonal ? localStorage.getItem('latest_listening_attempt') : null);
             if (cached) attemptRow = JSON.parse(cached);
           } catch {}
         }

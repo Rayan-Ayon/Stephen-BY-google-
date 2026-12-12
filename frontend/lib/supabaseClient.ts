@@ -1,3 +1,3 @@
 import { supabase } from '../supabaseClient';
-export { supabase };
+export * from '../supabaseClient';
 export default supabase;

@@ -1,6 +1,8 @@
+import asyncio
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 from google import genai
@@ -22,42 +24,71 @@ def get_client() -> genai.Client:
     return _client
 
 
+def _strip_json_fences(raw_text: str) -> str:
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*\n?", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\n?```\s*$", "", text)
+    return text.strip()
+
+
 async def generate(
     prompt: str = "",
     contents: Any = None,
     response_mime_type: str | None = None,
+    response_schema: Any = None,
     system_instruction: str | None = None,
+    timeout_seconds: float = 30.0,
 ) -> dict:
     start_time = time.time()
 
-    fallback_models = [GEMINI_MODEL, "gemini-2.0-flash", "gemini-1.5-flash"]
+    candidates = [
+        GEMINI_MODEL or "gemini-3.6-flash",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+    ]
+    fallback_models = list(dict.fromkeys(m for m in candidates if m))
     last_error = None
 
     input_contents = contents if contents is not None else prompt
 
     for model_name in fallback_models:
         try:
-            config = types.GenerateContentConfig(
-                response_mime_type=response_mime_type,
-                system_instruction=system_instruction,
-            )
+            config_kwargs: dict[str, Any] = {
+                "response_mime_type": response_mime_type,
+                "system_instruction": system_instruction,
+            }
+            if response_schema is not None:
+                config_kwargs["response_schema"] = response_schema
+            config = types.GenerateContentConfig(**config_kwargs)
 
-            response = await get_client().aio.models.generate_content(
-                model=model_name,
-                contents=input_contents,
-                config=config,
+            response = await asyncio.wait_for(
+                get_client().aio.models.generate_content(
+                    model=model_name,
+                    contents=input_contents,
+                    config=config,
+                ),
+                timeout=timeout_seconds,
             )
 
             duration = time.time() - start_time
             text = response.text or ""
 
             logger.info(f"Generated content in {duration:.2f}s | model={model_name}")
-            logger.info(f"Raw response: {text[:200]}...")
 
-            try:
-                result = json.loads(text)
-            except json.JSONDecodeError:
-                result = text
+            parsed_obj = getattr(response, "parsed", None)
+            if parsed_obj is not None:
+                if hasattr(parsed_obj, "model_dump"):
+                    result = parsed_obj.model_dump()
+                else:
+                    result = parsed_obj
+            else:
+                try:
+                    result = json.loads(_strip_json_fences(text))
+                except json.JSONDecodeError:
+                    result = text
 
             return {
                 "data": result,
@@ -81,12 +112,16 @@ async def generate_json(
     prompt: str = "",
     contents: Any = None,
     system_instruction: str | None = None,
+    response_schema: Any = None,
+    timeout_seconds: float = 35.0,
 ) -> dict:
     """Generate structured JSON response from Gemini."""
     result = await generate(
         prompt=prompt,
         contents=contents,
         response_mime_type="application/json",
+        response_schema=response_schema,
         system_instruction=system_instruction,
+        timeout_seconds=timeout_seconds,
     )
     return result

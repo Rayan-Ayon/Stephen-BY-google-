@@ -1,57 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Users, Search, Bell, X, CheckCircle2, BookOpen, Headphones, Mic, PenTool, ExternalLink, Sparkles, GraduationCap } from 'lucide-react';
 import { useAuth } from '../authContext';
 import UpdatesDropdown from './UpdatesDropdown';
-import TeacherReviewModal from './enterprise/ielts/TeacherReviewModal';
 import {
-  listTeacherReviews,
-  markTeacherReviewRead,
-  markAllTeacherReviewsRead,
-  subscribeTeacherReviews,
-  timeAgo,
-  TeacherReviewNotification,
-} from '@/lib/teacherReviewNotifications';
+  getStudentNotifications,
+  markNotificationsRead,
+  type StudentNotificationItem,
+} from '../services/orgService';
+import { useWorkspace } from '../workspaceContext';
 
 interface DashboardTopHeaderProps {
   userEmail?: string;
   onNavigate?: (view: string) => void;
 }
-
-interface NotificationItem {
-  id: string;
-  type: 'evaluation' | 'audio' | 'community';
-  title: string;
-  description: string;
-  time: string;
-  unread: boolean;
-}
-
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: '1',
-    type: 'evaluation',
-    title: 'Faculty Evaluation Approved',
-    description: 'Dr. Stephen Vance evaluated your Cambridge 18 Task 2 essay. Band 7.5 awarded.',
-    time: '12m ago',
-    unread: true,
-  },
-  {
-    id: '2',
-    type: 'audio',
-    title: 'Speaking Audit Ready',
-    description: '15s voice note critique attached on Fluency & Lexical Coherence.',
-    time: '1h ago',
-    unread: true,
-  },
-  {
-    id: '3',
-    type: 'community',
-    title: 'Cohort Community Mention',
-    description: 'Tanvir Ahmed replied to your question in Academic Doubt & Q&A Forum.',
-    time: '3h ago',
-    unread: true,
-  },
-];
 
 const SEARCH_ITEMS = [
   { title: 'Cambridge 18 - Test 2: Writing Task 2', category: 'Writing Module', icon: PenTool, key: 'writing_lab' },
@@ -64,9 +25,24 @@ const SEARCH_ITEMS = [
   { title: 'Free Content Library (Curated Videos)', category: 'Study Material', icon: BookOpen, key: 'content_library' },
 ];
 
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return '';
+  const diff = Math.max(0, Date.now() - Date.parse(iso));
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
 export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmail, onNavigate }) => {
   const { user } = useAuth();
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const { refreshWorkspaces } = useWorkspace();
+  const [notifications, setNotifications] = useState<StudentNotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [loadingNotifs, setLoadingNotifs] = useState<boolean>(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -75,19 +51,43 @@ export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmai
   const notifRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [teacherReviews, setTeacherReviews] = useState<TeacherReviewNotification[]>(() => listTeacherReviews());
-  const [selectedTeacherReview, setSelectedTeacherReview] = useState<TeacherReviewNotification | null>(null);
+  const loadNotifications = useCallback(async () => {
+    if (!user && !userEmail) {
+      setNotifications([]);
+      setUnreadCount(0);
+      return;
+    }
+    setLoadingNotifs(true);
+    try {
+      const res = await getStudentNotifications();
+      const list = Array.isArray(res?.notifications) ? res.notifications : [];
+      setNotifications(list);
+      setUnreadCount(typeof res?.unread_count === 'number' ? res.unread_count : list.filter((n) => !n.is_read).length);
+      if (list.some((n) => !n.is_read && n.type === 'join_request_accepted')) {
+        refreshWorkspaces().catch(() => {});
+      }
+    } catch {
+      setNotifications([]);
+      setUnreadCount(0);
+    } finally {
+      setLoadingNotifs(false);
+    }
+  }, [user, userEmail, refreshWorkspaces]);
 
   useEffect(() => {
-    const unsub = subscribeTeacherReviews(() => {
-      setTeacherReviews(listTeacherReviews());
-    });
-    return unsub;
-  }, []);
+    loadNotifications();
+    const handler = () => loadNotifications();
+    window.addEventListener('stephen_org_membership_changed', handler);
+    return () => window.removeEventListener('stephen_org_membership_changed', handler);
+  }, [loadNotifications]);
 
-  const unreadTeacherReviews = teacherReviews.filter((r) => r.unread);
-  const unreadTeacherCount = unreadTeacherReviews.length;
-  const unreadCount = notifications.filter((n) => n.unread).length + unreadTeacherCount;
+  useEffect(() => {
+    if (isNotificationsOpen) {
+      loadNotifications();
+    }
+  }, [isNotificationsOpen, loadNotifications]);
+
+  const unreadTeacherCount = notifications.filter((n) => !n.is_read && n.type === 'teacher_review').length;
 
   // Resolve user display name and avatar
   const resolvedUsername =
@@ -146,10 +146,31 @@ export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmai
     } catch {}
   };
 
-  const markAllAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-    markAllTeacherReviewsRead();
-    setTeacherReviews(listTeacherReviews());
+  const markAllAsRead = async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadCount(0);
+    try {
+      await markNotificationsRead({ mark_all: true });
+    } catch {}
+  };
+
+  const handleNotificationClick = async (n: StudentNotificationItem) => {
+    if (!n.is_read) {
+      setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, is_read: true } : item)));
+      setUnreadCount((c) => Math.max(0, c - 1));
+      try {
+        await markNotificationsRead({ notification_id: n.id });
+      } catch {}
+    }
+    if (n.type === 'join_request_accepted') {
+      await refreshWorkspaces();
+    } else if (n.type === 'org_invite' && n.metadata?.token && onNavigate) {
+      window.history.pushState({}, '', `/join-org?token=${encodeURIComponent(String(n.metadata.token))}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else if (n.type === 'teacher_review' && onNavigate) {
+      setIsNotificationsOpen(false);
+      onNavigate('writing_lab');
+    }
   };
 
   const filteredSearchResults = SEARCH_ITEMS.filter(
@@ -242,63 +263,57 @@ export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmai
                 </div>
 
                 <div className="space-y-2.5 max-h-80 overflow-y-auto custom-scrollbar">
-                  {/* High Priority Teacher Review Cards */}
-                  {teacherReviews.map((tr) => (
-                    <div
-                      key={tr.id}
-                      className={`p-3.5 rounded-xl border transition-all ${
-                        tr.unread
-                          ? 'bg-amber-500/10 border-amber-500/40'
-                          : 'bg-[#15181E] border-[#222732] opacity-80'
-                      } space-y-2`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 border border-amber-500/40 text-amber-300 uppercase tracking-wider">
-                          <GraduationCap className="w-3 h-3" />
-                          Teacher Verified Score Available
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
-                          {timeAgo(tr.createdAt)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-200 leading-relaxed">
-                        <strong className="text-white font-semibold">{tr.teacherName}</strong> updated your{' '}
-                        <span className="text-amber-300 font-medium">{tr.testTitle}</span> score to{' '}
-                        <span className="text-emerald-400 font-bold">Band {tr.teacherBand.toFixed(1)}</span> and attached a voice note.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          markTeacherReviewRead(tr.id);
-                          setTeacherReviews(listTeacherReviews());
-                          setIsNotificationsOpen(false);
-                          setSelectedTeacherReview(tr);
-                        }}
-                        className="w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                      >
-                        <span>View Faculty Feedback &amp; Score</span>
-                        <span>→</span>
-                      </button>
+                  {loadingNotifs && notifications.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400">
+                      Loading live notifications...
                     </div>
-                  ))}
-
-                  {/* Standard System Notifications */}
-                  {notifications.map((n) => (
-                    <div
-                      key={n.id}
-                      className={`p-3 rounded-xl border transition-all ${
-                        n.unread
-                          ? 'bg-[#181C24] border-rose-500/20'
-                          : 'bg-[#111318] border-[#222732] opacity-75'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <span className="text-xs font-bold text-slate-100">{n.title}</span>
-                        <span className="text-[10px] text-slate-500 font-mono shrink-0">{n.time}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">{n.description}</p>
+                  ) : notifications.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-500">
+                      No notifications yet. Coaching approvals, Gmail invites, and instructor reviews appear here.
                     </div>
-                  ))}
+                  ) : (
+                    notifications.map((n) => {
+                      const isAccepted = n.type === 'join_request_accepted';
+                      const isTeacher = n.type === 'teacher_review';
+                      const isDeclined = n.type === 'join_request_declined';
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => handleNotificationClick(n)}
+                          className={`w-full text-left p-3 rounded-xl border transition-all ${
+                            !n.is_read
+                              ? isTeacher
+                                ? 'bg-amber-500/10 border-amber-500/40'
+                                : isAccepted
+                                  ? 'bg-emerald-500/10 border-emerald-500/30'
+                                  : 'bg-[#181C24] border-rose-500/20'
+                              : 'bg-[#111318] border-[#222732] opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 mb-1">
+                            <span
+                              className={`text-xs font-bold ${
+                                isAccepted
+                                  ? 'text-emerald-300'
+                                  : isTeacher
+                                    ? 'text-amber-300'
+                                    : isDeclined
+                                      ? 'text-rose-300'
+                                      : 'text-slate-100'
+                              }`}
+                            >
+                              {n.title}
+                            </span>
+                            <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                              {formatRelativeTime(n.created_at)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 leading-relaxed">{n.message}</p>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
 
                 <div className="pt-3 mt-3 border-t border-[#222732] text-center">
@@ -427,13 +442,6 @@ export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmai
             </div>
           </div>
         </div>
-      )}
-      {/* Student-Facing Teacher Review Modal */}
-      {selectedTeacherReview && (
-        <TeacherReviewModal
-          review={selectedTeacherReview}
-          onClose={() => setSelectedTeacherReview(null)}
-        />
       )}
     </div>
   );

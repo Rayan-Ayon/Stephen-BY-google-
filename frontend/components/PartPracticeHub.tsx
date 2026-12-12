@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { supabase } from '@/lib/supabaseClient';
 import IELTSReadingExam from './enterprise/ielts/IELTSReadingExam';
 import IELTSListeningExam from './enterprise/ielts/IELTSListeningExam';
 import IELTSWritingExam from './enterprise/ielts/IELTSWritingExam';
@@ -8,6 +9,8 @@ import { WritingEvaluationCanvas } from './enterprise/writing/WritingEvaluationC
 import { IELTSAnalysisView } from './enterprise/ielts/IELTSAnalysisView';
 import { ListeningAnalysisModal } from './enterprise/ielts/ListeningAnalysisModal';
 import { SpeakingEvaluationCanvas } from './enterprise/speaking/SpeakingEvaluationCanvas';
+import { getSnippetQuestionsForExam } from './enterprise/ielts/data/cambridgeQuestionSnippets';
+import { CAMBRIDGE_9_TEST_2_QUESTIONS } from './enterprise/ielts/data/cambridge9Test2Data';
 import {
     adaptWritingPartPractice,
     adaptReadingPartPractice,
@@ -17,7 +20,7 @@ import {
 import {
     PART_PRACTICE_UPDATED_EVENT,
     type PartPracticeAttempt,
-    recordPartPracticeAttempt,
+    setActivePartPracticeContext,
 } from '@/services/part-practice/partPracticeHistoryService';
 
 /* ─── Types ─── */
@@ -43,6 +46,33 @@ interface QuestionTypeDrill {
     drillsCount: number;
     questionsCount: number;
     description: string;
+}
+
+interface ResolvedDrillTarget {
+    bookNumber: number;
+    testNumber: number;
+    practicePart: number;
+    sourceType: 'cambridge' | 'mock_series';
+    category: 'academic' | 'general';
+    examTitle: string;
+    questionType: string;
+    questionCount: number;
+    source: 'supabase' | 'local';
+}
+
+interface ActiveQuestionTypeExam {
+    skill: 'reading' | 'listening' | 'writing';
+    drillId: string;
+    title: string;
+    drillName: string;
+    questionTypeFilter: string;
+    bookNumber: number;
+    testNumber: number;
+    practicePart: number;
+    sourceType: 'cambridge' | 'mock_series';
+    category: 'academic' | 'general';
+    matchedTargets?: ResolvedDrillTarget[];
+    activeTargetIndex?: number;
 }
 
 interface BookTest {
@@ -193,6 +223,290 @@ function buildGTBooks(): BookTest[] {
 const ACADEMIC_BOOKS = buildAcademicBooks();
 const GT_BOOKS = buildGTBooks();
 
+/* ─── Live Question-Type Catalog Helpers ─── */
+function matchReadingDrillIds(rawType: string, instructions: string = ''): string[] {
+    const qt = (rawType || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const isMulti = /\b(?:choose|select|pick)\s+(?:two|three|2|3)|more than one\b/i.test(instructions);
+    const ids: string[] = [];
+    if (qt === 'TRUE_FALSE_NOT_GIVEN' || qt === 'TRUE_FALSE' || qt === 'TFNG') ids.push('r-tfng');
+    if (qt === 'YES_NO_NOT_GIVEN' || qt === 'YES_NO' || qt === 'YNNG') ids.push('r-yesno');
+    if (qt === 'MATCHING_HEADINGS' || qt === 'MATCHING_HEADING') ids.push('r-heading');
+    if (qt === 'MULTIPLE_CHOICE_MULTI' || qt === 'MULTIPLE_ANSWERS' || (qt === 'MULTIPLE_CHOICE' && isMulti)) {
+        ids.push('r-mcq-multi');
+    } else if (qt === 'MULTIPLE_CHOICE' || qt === 'MCQ') {
+        ids.push('r-mcq');
+    }
+    if (qt === 'SENTENCE_COMPLETION') ids.push('r-sentence');
+    if (qt.startsWith('SUMMARY_COMPLETION')) ids.push('r-summary');
+    if (qt === 'NOTE_COMPLETION') ids.push('r-note');
+    if (qt === 'TABLE_COMPLETION') ids.push('r-table');
+    if (qt === 'FLOW_CHART_COMPLETION' || qt === 'FLOW_CHART') ids.push('r-flow');
+    if (qt === 'DIAGRAM_COMPLETION' || qt === 'DIAGRAM_LABELLING' || qt === 'DIAGRAM_LABEL_COMPLETION') ids.push('r-diagram');
+    if (qt === 'MATCHING_FEATURES' || qt === 'MATCHING_FEATURES_TABULAR') ids.push('r-match-feat');
+    if (qt === 'MATCHING_INFO' || qt === 'MATCHING_INFORMATION') ids.push('r-match-info');
+    if (qt === 'MATCHING_ENDINGS' || qt === 'MATCHING_SENTENCE_ENDINGS') ids.push('r-match-endings');
+    if (qt === 'SHORT_ANSWER' || qt === 'SHORT_ANSWER_QUESTIONS') ids.push('r-short');
+    return ids;
+}
+
+function matchListeningDrillIds(rawType: string, instructions: string = ''): string[] {
+    const qt = (rawType || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const isMulti = /\b(?:choose|select|pick)\s+(?:two|three|2|3)|more than one\b/i.test(instructions);
+    const ids: string[] = [];
+    if (qt === 'FORM_COMPLETION') ids.push('l-form');
+    if (qt === 'NOTE_COMPLETION') ids.push('l-note');
+    if (qt === 'TABLE_COMPLETION') ids.push('l-table');
+    if (qt === 'FLOW_CHART_COMPLETION' || qt === 'FLOW_CHART') ids.push('l-flow');
+    if (qt.startsWith('SUMMARY_COMPLETION')) ids.push('l-summary');
+    if (qt === 'SENTENCE_COMPLETION') ids.push('l-sentence');
+    if (qt === 'MULTIPLE_CHOICE_MULTI' || qt === 'MULTIPLE_ANSWERS' || (qt === 'MULTIPLE_CHOICE' && isMulti)) {
+        ids.push('l-mcq-multi');
+    } else if (qt === 'MULTIPLE_CHOICE' || qt === 'MCQ') {
+        ids.push('l-mcq');
+    }
+    if (qt === 'MATCHING_FEATURES' || qt === 'MATCHING_FEATURES_TABULAR' || qt === 'MATCHING') ids.push('l-match');
+    if (qt === 'DIAGRAM_LABELLING' || qt === 'MAP_LABELLING' || qt === 'DIAGRAM_COMPLETION') ids.push('l-map');
+    if (qt === 'SHORT_ANSWER' || qt === 'SHORT_ANSWER_QUESTIONS') ids.push('l-short');
+    return ids;
+}
+
+function matchWritingDrillIds(taskType: string, moduleType: string, promptText: string): string[] {
+    const ids: string[] = [];
+    const p = promptText || '';
+    if (taskType === 'task_1' && moduleType === 'academic') {
+        ids.push('w-academic-report');
+        if (/\b(bar chart|columns below)\b/i.test(p) || (/\bchart below\b/i.test(p) && !/pie|line|map|plan|table|diagram|process/i.test(p))) {
+            ids.push('w-bar');
+        }
+        if (/\b(line graph|graph below)\b/i.test(p)) ids.push('w-line');
+        if (/\b(pie charts?|the pie)\b/i.test(p)) ids.push('w-pie');
+        if (/\b(tables? below|the tables?\s+(?:show|give|illustrate))\b/i.test(p)) ids.push('w-table-writing');
+        if (/\b(maps?|plans?|layout)\b/i.test(p)) ids.push('w-map');
+        if (/\b(process|diagrams?|life cycle)\b/i.test(p)) ids.push('w-process');
+        if (/(two charts|two pie charts|charts below|pie chart.*table|chart.*table|second chart|the table shows)/i.test(p)) {
+            ids.push('w-multiple-visual');
+        }
+    } else if (taskType === 'task_2') {
+        ids.push('w-essay');
+        if (/(agree or disagree|which view|positive or a negative|to what extent)/i.test(p)) ids.push('w-opinion');
+        if (/discuss both/i.test(p)) ids.push('w-discussion');
+        if (/(advantages|disadvantages)/i.test(p)) ids.push('w-advantages');
+        if (/(why is this|causes|problems|solutions|measures|solve)/i.test(p)) ids.push('w-problem-solution');
+        if ((p.match(/\?/g) || []).length >= 2) ids.push('w-two-part');
+    }
+    return ids;
+}
+
+const DRILL_CANONICAL_TYPE: Record<string, string> = {
+    'r-tfng': 'TRUE_FALSE_NOT_GIVEN',
+    'r-heading': 'MATCHING_HEADINGS',
+    'r-mcq': 'MULTIPLE_CHOICE',
+    'r-mcq-multi': 'MULTIPLE_CHOICE_MULTI',
+    'r-sentence': 'SENTENCE_COMPLETION',
+    'r-summary': 'SUMMARY_COMPLETION',
+    'r-note': 'NOTE_COMPLETION',
+    'r-table': 'TABLE_COMPLETION',
+    'r-flow': 'FLOW_CHART_COMPLETION',
+    'r-diagram': 'DIAGRAM_COMPLETION',
+    'r-match-feat': 'MATCHING_FEATURES',
+    'r-match-info': 'MATCHING_INFO',
+    'r-match-endings': 'MATCHING_ENDINGS',
+    'r-short': 'SHORT_ANSWER',
+    'r-yesno': 'YES_NO_NOT_GIVEN',
+    'l-form': 'FORM_COMPLETION',
+    'l-note': 'NOTE_COMPLETION',
+    'l-table': 'TABLE_COMPLETION',
+    'l-flow': 'FLOW_CHART_COMPLETION',
+    'l-summary': 'SUMMARY_COMPLETION',
+    'l-sentence': 'SENTENCE_COMPLETION',
+    'l-mcq': 'MULTIPLE_CHOICE',
+    'l-mcq-multi': 'MULTIPLE_CHOICE_MULTI',
+    'l-match': 'MATCHING_FEATURES',
+    'l-map': 'MAP_LABELLING',
+    'l-short': 'SHORT_ANSWER',
+    'w-academic-report': 'ACADEMIC_REPORT',
+    'w-bar': 'BAR_CHART',
+    'w-line': 'LINE_GRAPH',
+    'w-pie': 'PIE_CHART',
+    'w-table-writing': 'TABLE',
+    'w-map': 'MAP',
+    'w-process': 'PROCESS_DIAGRAM',
+    'w-multiple-visual': 'MULTIPLE_VISUALS',
+    'w-opinion': 'OPINION_ESSAY',
+    'w-discussion': 'DISCUSSION_ESSAY',
+    'w-advantages': 'ADVANTAGES_DISADVANTAGES',
+    'w-problem-solution': 'PROBLEM_SOLUTION',
+    'w-two-part': 'TWO_PART_QUESTION',
+    'w-essay': 'ESSAY',
+};
+
+function parseExamMetaFromRow(row: { id?: string; title?: string; test_number?: number }, sectionTotalQ?: number) {
+    const id = String(row.id || '');
+    const title = String(row.title || '');
+    const lower = title.toLowerCase();
+    const isListening = lower.includes('listening') || (typeof sectionTotalQ === 'number' && sectionTotalQ > 0 && sectionTotalQ <= 10);
+    const isGeneral = lower.includes('general') || id.startsWith('6774');
+
+    const bookMatch = title.match(/Cambridge\s+(\d+)/i);
+    let bookNumber = bookMatch ? parseInt(bookMatch[1], 10) : 0;
+    if (!bookNumber && id.startsWith('6774')) {
+        bookNumber = parseInt(id.slice(4, 6), 10) || 0;
+    } else if (!bookNumber && id.startsWith('c')) {
+        const prefixNum = parseInt(id.slice(1, 3), 10);
+        if (prefixNum >= 7 && prefixNum <= 21) bookNumber = prefixNum;
+        else bookNumber = parseInt(id.slice(1, 2), 10) || 0;
+    }
+
+    const testMatch = title.match(/Test\s+(\d+)/i);
+    let testNumber = testMatch ? parseInt(testMatch[1], 10) : 0;
+    if (!testNumber && row.test_number && row.test_number >= 1 && row.test_number <= 4) {
+        testNumber = Number(row.test_number);
+    }
+    if (!testNumber && id.length >= 12) {
+        const tailNum = parseInt(id.slice(-4), 10);
+        if (tailNum >= 1 && tailNum <= 4) testNumber = tailNum;
+    }
+
+    const resolvedBook = bookNumber || 7;
+    const resolvedTest = testNumber || 1;
+    const defaultTitle = `Cambridge ${resolvedBook}${isListening ? ' Listening' : isGeneral ? ' (GT)' : ' Academic'} — Test ${resolvedTest}`;
+    const formattedTitle = title
+        ? (/Test\s+\d+/i.test(title) ? title : `${title} — Test ${resolvedTest}`)
+        : defaultTitle;
+
+    return {
+        module: (isListening ? 'listening' : 'reading') as 'reading' | 'listening',
+        category: (isGeneral ? 'general' : 'academic') as 'academic' | 'general',
+        bookNumber: resolvedBook,
+        testNumber: resolvedTest,
+        examTitle: formattedTitle,
+    };
+}
+
+function buildLocalFallbackCatalog(): Record<string, ResolvedDrillTarget[]> {
+    const catalog: Record<string, ResolvedDrillTarget[]> = {};
+    const addTarget = (drillId: string, target: ResolvedDrillTarget) => {
+        if (!catalog[drillId]) catalog[drillId] = [];
+        const key = `${target.sourceType}-${target.category}-${target.bookNumber}-${target.testNumber}-${target.practicePart}`;
+        const existing = catalog[drillId].find(
+            (t) => `${t.sourceType}-${t.category}-${t.bookNumber}-${t.testNumber}-${t.practicePart}` === key
+        );
+        if (existing) {
+            existing.questionCount += target.questionCount;
+        } else {
+            catalog[drillId].push({ ...target });
+        }
+    };
+
+    // 1. Cambridge 7 Academic Reading (Tests 1-4 static schemas)
+    const c7StaticGroups: Array<[number, number, string, number]> = [
+        [1, 1, 'MATCHING_INFO', 5], [1, 1, 'SUMMARY_COMPLETION', 4], [1, 1, 'SENTENCE_COMPLETION', 4],
+        [1, 2, 'MATCHING_HEADINGS', 7], [1, 2, 'YES_NO_NOT_GIVEN', 6],
+        [1, 3, 'MULTIPLE_CHOICE', 4], [1, 3, 'TRUE_FALSE_NOT_GIVEN', 6], [1, 3, 'SUMMARY_COMPLETION', 4],
+        [2, 1, 'YES_NO_NOT_GIVEN', 4], [2, 1, 'MATCHING_FEATURES', 6], [2, 1, 'MULTIPLE_CHOICE', 3],
+        [2, 2, 'MATCHING_INFO', 4], [2, 2, 'YES_NO_NOT_GIVEN', 4], [2, 2, 'SUMMARY_COMPLETION', 5],
+        [2, 3, 'MATCHING_HEADINGS', 4], [2, 3, 'YES_NO_NOT_GIVEN', 5], [2, 3, 'MATCHING_ENDINGS', 4], [2, 3, 'MULTIPLE_CHOICE', 1],
+        [3, 1, 'TRUE_FALSE_NOT_GIVEN', 6], [3, 1, 'SUMMARY_COMPLETION', 7],
+        [3, 2, 'MATCHING_HEADINGS', 6], [3, 2, 'MATCHING_FEATURES', 6], [3, 2, 'MULTIPLE_CHOICE', 1],
+        [3, 3, 'TRUE_FALSE_NOT_GIVEN', 7], [3, 3, 'MATCHING_FEATURES', 6], [3, 3, 'MULTIPLE_CHOICE', 1],
+        [4, 1, 'TRUE_FALSE_NOT_GIVEN', 7], [4, 1, 'SUMMARY_COMPLETION', 6],
+        [4, 2, 'TRUE_FALSE_NOT_GIVEN', 7], [4, 2, 'MATCHING_ENDINGS', 6],
+        [4, 3, 'MULTIPLE_CHOICE', 3], [4, 3, 'SUMMARY_COMPLETION', 5], [4, 3, 'MATCHING_FEATURES', 6],
+    ];
+    c7StaticGroups.forEach(([testNum, partNum, qType, qCount]) => {
+        matchReadingDrillIds(qType).forEach((drillId) => {
+            addTarget(drillId, {
+                bookNumber: 7,
+                testNumber: testNum,
+                practicePart: partNum,
+                sourceType: 'cambridge',
+                category: 'academic',
+                examTitle: `Cambridge 7 Academic — Test ${testNum}`,
+                questionType: qType,
+                questionCount: qCount,
+                source: 'local',
+            });
+        });
+    });
+
+    // 2. Cambridge 9 Test 2 pregrounded reading fallback
+    CAMBRIDGE_9_TEST_2_QUESTIONS.forEach((q) => {
+        matchReadingDrillIds(q.question_type, q.instruction).forEach((drillId) => {
+            addTarget(drillId, {
+                bookNumber: q.book_number,
+                testNumber: q.test_number,
+                practicePart: q.passage_number,
+                sourceType: 'cambridge',
+                category: 'academic',
+                examTitle: `Cambridge ${q.book_number} Academic — Test ${q.test_number}`,
+                questionType: q.question_type,
+                questionCount: 1,
+                source: 'local',
+            });
+        });
+    });
+
+    // 3. Cambridge 10 Test 1 authentic reading snippets (includes SHORT_ANSWER & TABLE_COMPLETION)
+    getSnippetQuestionsForExam(10, 1).forEach((sq: any) => {
+        matchReadingDrillIds(sq.section_type, sq.instruction_text).forEach((drillId) => {
+            addTarget(drillId, {
+                bookNumber: 10,
+                testNumber: 1,
+                practicePart: Number(sq.part_number) || 1,
+                sourceType: 'cambridge',
+                category: 'academic',
+                examTitle: 'Cambridge 10 Academic — Test 1',
+                questionType: sq.section_type,
+                questionCount: 1,
+                source: 'local',
+            });
+        });
+    });
+
+    // 4. Cambridge 7 Test 1 static listening fallback
+    const c7ListeningFallback: Array<[number, string, number]> = [
+        [1, 'NOTE_COMPLETION', 10],
+        [2, 'MATCHING_FEATURES', 5],
+        [2, 'MAP_LABELLING', 5],
+        [3, 'MATCHING_FEATURES', 5],
+        [3, 'FLOW_CHART_COMPLETION', 5],
+        [4, 'MULTIPLE_CHOICE', 2],
+        [4, 'TABLE_COMPLETION', 5],
+        [4, 'NOTE_COMPLETION', 3],
+    ];
+    c7ListeningFallback.forEach(([partNum, qType, qCount]) => {
+        matchListeningDrillIds(qType).forEach((drillId) => {
+            addTarget(drillId, {
+                bookNumber: 7,
+                testNumber: 1,
+                practicePart: partNum,
+                sourceType: 'cambridge',
+                category: 'academic',
+                examTitle: 'Cambridge 7 Listening — Test 1',
+                questionType: qType,
+                questionCount: qCount,
+                source: 'local',
+            });
+        });
+    });
+
+    // 5. Static Writing fallback (Cambridge 18 Test 1 Bar Chart & Task 2 Essay)
+    addTarget('w-academic-report', {
+        bookNumber: 18, testNumber: 1, practicePart: 1, sourceType: 'cambridge', category: 'academic',
+        examTitle: 'Cambridge 18 Academic — Test 1', questionType: 'BAR_CHART', questionCount: 1, source: 'local',
+    });
+    addTarget('w-bar', {
+        bookNumber: 18, testNumber: 1, practicePart: 1, sourceType: 'cambridge', category: 'academic',
+        examTitle: 'Cambridge 18 Academic — Test 1', questionType: 'BAR_CHART', questionCount: 1, source: 'local',
+    });
+    addTarget('w-essay', {
+        bookNumber: 18, testNumber: 1, practicePart: 2, sourceType: 'cambridge', category: 'academic',
+        examTitle: 'Cambridge 18 Academic — Test 1', questionType: 'ESSAY', questionCount: 1, source: 'local',
+    });
+
+    return catalog;
+}
+
 /* ─── Main Component ─── */
 const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
     const [activeTab, setActiveTab] = useState<PracticeTab>('parts');
@@ -202,8 +516,146 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
     const [expandedBookId, setExpandedBookId] = useState<string | null>(null);
     const [selectedTest, setSelectedTest] = useState<{ bookId: string; testIndex: number } | null>(null);
     const [showHistory, setShowHistory] = useState<boolean>(false);
-    const [activeExam, setActiveExam] = useState<PracticeItem | QuestionTypeDrill | null>(null);
+    const [activeExam, setActiveExam] = useState<PracticeItem | ActiveQuestionTypeExam | null>(null);
     const [submittedAttempt, setSubmittedAttempt] = useState<PartPracticeAttempt | null>(null);
+    const [drillCatalog, setDrillCatalog] = useState<Record<string, ResolvedDrillTarget[]>>(() => buildLocalFallbackCatalog());
+    const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
+
+    // Build merged Question-Type catalog from live Supabase tables + local Cambridge fallback
+    useEffect(() => {
+        let isMounted = true;
+
+        async function loadLiveDrillCatalog() {
+            setIsLoadingCatalog(true);
+            try {
+                const [examsRes, sectionsRes, groupsRes, writingRes] = await Promise.all([
+                    (supabase as any).from('exams').select('id, title, test_number').limit(300),
+                    (supabase as any).from('sections').select('id, exam_id, test_id, part_number, total_questions').limit(1500),
+                    (supabase as any).from('question_groups').select('id, section_id, question_type, instructions, start_question, end_question').limit(3000),
+                    (supabase as any).from('writing_questions').select('id, source_type, book_or_set_number, test_number, module_type, task_type, prompt_text').limit(600),
+                ]);
+
+                const fallbackCatalog = buildLocalFallbackCatalog();
+                const merged: Record<string, Record<string, ResolvedDrillTarget>> = {};
+
+                const upsertTarget = (drillId: string, target: ResolvedDrillTarget) => {
+                    if (!merged[drillId]) merged[drillId] = {};
+                    const key = `${target.sourceType}-${target.category}-${target.bookNumber}-${target.testNumber}-${target.practicePart}`;
+                    const existing = merged[drillId][key];
+                    if (!existing) {
+                        merged[drillId][key] = { ...target };
+                    } else if (target.source === 'supabase' && existing.source === 'local') {
+                        // Replace static fallback target with live Supabase metadata
+                        merged[drillId][key] = { ...target };
+                    } else if (target.source === existing.source) {
+                        existing.questionCount += target.questionCount;
+                    }
+                };
+
+                // Seed with local fallback first
+                Object.entries(fallbackCatalog).forEach(([drillId, targets]) => {
+                    targets.forEach((t) => upsertTarget(drillId, t));
+                });
+
+                // Index Supabase Reading & Listening question_groups
+                const examMap: Record<string, any> = {};
+                (examsRes?.data || []).forEach((ex: any) => {
+                    examMap[String(ex.id)] = ex;
+                });
+
+                const sectionMap: Record<string, any> = {};
+                (sectionsRes?.data || []).forEach((sec: any) => {
+                    sectionMap[String(sec.id)] = sec;
+                });
+
+                (groupsRes?.data || []).forEach((qg: any) => {
+                    const sec = sectionMap[String(qg.section_id)];
+                    if (!sec) return;
+                    const examId = String(sec.exam_id || sec.test_id || '');
+                    const examRow = examMap[examId] || { id: examId };
+                    const meta = parseExamMetaFromRow(examRow, sec.total_questions);
+                    const startQ = Number(qg.start_question);
+                    const endQ = Number(qg.end_question);
+                    const qCount = !isNaN(startQ) && !isNaN(endQ) && endQ >= startQ
+                        ? (endQ - startQ + 1)
+                        : (meta.module === 'listening' ? 5 : 4);
+
+                    const matchedIds = meta.module === 'listening'
+                        ? matchListeningDrillIds(qg.question_type, qg.instructions || '')
+                        : matchReadingDrillIds(qg.question_type, qg.instructions || '');
+
+                    matchedIds.forEach((drillId) => {
+                        upsertTarget(drillId, {
+                            bookNumber: meta.bookNumber,
+                            testNumber: meta.testNumber,
+                            practicePart: Number(sec.part_number) || 1,
+                            sourceType: 'cambridge',
+                            category: meta.category,
+                            examTitle: meta.examTitle,
+                            questionType: qg.question_type || DRILL_CANONICAL_TYPE[drillId] || 'READING',
+                            questionCount: qCount,
+                            source: 'supabase',
+                        });
+                    });
+                });
+
+                // Index Supabase Writing prompts
+                (writingRes?.data || []).forEach((wq: any) => {
+                    const mod: 'academic' | 'general' =
+                        wq.module_type === 'general' || wq.module_type === 'general_training'
+                            ? 'general'
+                            : 'academic';
+                    const bookNum = Number(wq.book_or_set_number) || 18;
+                    const testNum = Number(wq.test_number) || 1;
+                    const srcType: 'cambridge' | 'mock_series' =
+                        wq.source_type === 'mock_series' ? 'mock_series' : 'cambridge';
+                    const partNum = wq.task_type === 'task_2' ? 2 : 1;
+
+                    const matchedIds = matchWritingDrillIds(wq.task_type, mod, wq.prompt_text || '');
+                    matchedIds.forEach((drillId) => {
+                        upsertTarget(drillId, {
+                            bookNumber: bookNum,
+                            testNumber: testNum,
+                            practicePart: partNum,
+                            sourceType: srcType,
+                            category: mod,
+                            examTitle: `${srcType === 'mock_series' ? 'Mock Series' : 'Cambridge'} ${bookNum}${mod === 'general' ? ' (GT)' : ' Academic'} — Test ${testNum}`,
+                            questionType: DRILL_CANONICAL_TYPE[drillId] || (wq.task_type || 'WRITING').toUpperCase(),
+                            questionCount: 1,
+                            source: 'supabase',
+                        });
+                    });
+                });
+
+                // Convert maps to cleanly sorted target arrays (Supabase first, Cambridge 7-21 before Mock Series / 100+)
+                const finalCatalog: Record<string, ResolvedDrillTarget[]> = {};
+                Object.entries(merged).forEach(([drillId, targetMap]) => {
+                    finalCatalog[drillId] = Object.values(targetMap).sort((a, b) => {
+                        if (a.source !== b.source) return a.source === 'supabase' ? -1 : 1;
+                        const aStd = a.sourceType === 'cambridge' && a.bookNumber >= 7 && a.bookNumber <= 21 ? 0 : 1;
+                        const bStd = b.sourceType === 'cambridge' && b.bookNumber >= 7 && b.bookNumber <= 21 ? 0 : 1;
+                        if (aStd !== bStd) return aStd - bStd;
+                        if (a.bookNumber !== b.bookNumber) return a.bookNumber - b.bookNumber;
+                        if (a.testNumber !== b.testNumber) return a.testNumber - b.testNumber;
+                        return a.practicePart - b.practicePart;
+                    });
+                });
+
+                if (isMounted) {
+                    setDrillCatalog(finalCatalog);
+                }
+            } catch (err) {
+                console.warn('[PartPracticeHub] Live drill catalog fetch warning (using local Cambridge fallback):', err);
+            } finally {
+                if (isMounted) setIsLoadingCatalog(false);
+            }
+        }
+
+        loadLiveDrillCatalog();
+        return () => {
+            isMounted = false;
+        };
+    }, []);
 
     React.useEffect(() => {
         const handlePracticeUpdate = (e: any) => {
@@ -253,14 +705,27 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
         setSelectedTest({ bookId, testIndex });
     };
 
+    const getResolvedTargetsForDrill = (drillId: string, skill: 'reading' | 'listening' | 'writing'): ResolvedDrillTarget[] => {
+        const allTargets = drillCatalog[drillId] || [];
+        if (allTargets.length === 0) return [];
+        if (skill === 'listening') return allTargets;
+        const modeMatches = allTargets.filter((t) => t.category === examMode);
+        return modeMatches.length > 0 ? modeMatches : allTargets;
+    };
+
     const handlePartClick = (partIndex: number) => {
-        const titles = getPartTitles();
         const bookTitle = selectedBookData?.bookTitle ?? 'Practice';
         const testLabel = selectedTest ? `Test ${selectedTest.testIndex + 1}` : '';
         const rawBookNum = selectedBookData?.bookNumber;
         const bookNumber = typeof rawBookNum === 'number' ? rawBookNum : (parseInt(String(rawBookNum), 10) || 7);
         const sourceType: 'cambridge' | 'mock_series' = selectedBookData?.category === 'mock_series' ? 'mock_series' : 'cambridge';
         const category: 'academic' | 'general' = examMode === 'general' ? 'general' : 'academic';
+
+        setActivePartPracticeContext({
+            module: selectedSkill,
+            attempt_type: 'part',
+            drill_name: `${partLabel} ${partIndex + 1}`,
+        });
 
         setActiveExam({
             skill: selectedSkill,
@@ -274,8 +739,43 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
         });
     };
 
+    const launchResolvedDrillTarget = (
+        drillMeta: { id: string; skill: 'reading' | 'listening' | 'writing'; title: string },
+        targets: ResolvedDrillTarget[],
+        index: number
+    ) => {
+        const safeIdx = ((index % targets.length) + targets.length) % targets.length;
+        const target = targets[safeIdx];
+        const filterType = target.questionType || DRILL_CANONICAL_TYPE[drillMeta.id] || drillMeta.title;
+
+        setActivePartPracticeContext({
+            module: drillMeta.skill,
+            attempt_type: 'question_type',
+            drill_name: drillMeta.title,
+            question_type: filterType,
+            scoped_target: `${drillMeta.title} (${target.examTitle} · Part ${target.practicePart})`,
+        });
+
+        setActiveExam({
+            skill: drillMeta.skill,
+            drillId: drillMeta.id,
+            title: target.examTitle,
+            drillName: drillMeta.title,
+            questionTypeFilter: filterType,
+            bookNumber: target.bookNumber,
+            testNumber: target.testNumber,
+            practicePart: target.practicePart,
+            sourceType: target.sourceType,
+            category: target.category,
+            matchedTargets: targets,
+            activeTargetIndex: safeIdx,
+        });
+    };
+
     const handleDrillClick = (drill: QuestionTypeDrill) => {
-        setActiveExam(drill);
+        const targets = getResolvedTargetsForDrill(drill.id, drill.skill);
+        if (targets.length === 0) return;
+        launchResolvedDrillTarget(drill, targets, 0);
     };
 
     /* ─── Post-Submit Inline Canvas ─── */
@@ -309,31 +809,66 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
     /* ─── Exam Runner ─── */
     if (activeExam) {
         const isPracticeItem = 'bookId' in activeExam;
-        const practicePart = isPracticeItem ? (activeExam.partIndex + 1) : 1;
-        const bookNumber = isPracticeItem ? (activeExam.bookNumber ?? 7) : 7;
-        const testNumber = isPracticeItem ? (activeExam.testIndex + 1) : 1;
-        const sourceType: 'cambridge' | 'mock_series' = isPracticeItem ? (activeExam.sourceType ?? 'cambridge') : 'cambridge';
-        const category: 'academic' | 'general' = isPracticeItem ? (activeExam.category ?? (examMode === 'general' ? 'general' : 'academic')) : (examMode === 'general' ? 'general' : 'academic');
-        const handleExitExam = () => setActiveExam(null);
+        const practicePart = isPracticeItem ? (activeExam.partIndex + 1) : activeExam.practicePart;
+        const bookNumber = isPracticeItem ? (activeExam.bookNumber ?? 7) : activeExam.bookNumber;
+        const testNumber = isPracticeItem ? (activeExam.testIndex + 1) : activeExam.testNumber;
+        const sourceType: 'cambridge' | 'mock_series' = isPracticeItem ? (activeExam.sourceType ?? 'cambridge') : activeExam.sourceType;
+        const category: 'academic' | 'general' = isPracticeItem
+            ? (activeExam.category ?? (examMode === 'general' ? 'general' : 'academic'))
+            : activeExam.category;
+        const attemptType: 'part' | 'question_type' = isPracticeItem ? 'part' : 'question_type';
+        const drillName = isPracticeItem ? undefined : activeExam.drillName;
+        const questionTypeFilter = isPracticeItem ? undefined : activeExam.questionTypeFilter;
+        const matchedTargets = !isPracticeItem ? (activeExam.matchedTargets || []) : [];
+        const activeTargetIndex = !isPracticeItem ? (activeExam.activeTargetIndex ?? 0) : 0;
+        const runnerKey = isPracticeItem
+            ? `part-${activeExam.skill}-${bookNumber}-${testNumber}-${practicePart}`
+            : `qt-${activeExam.drillId}-${bookNumber}-${testNumber}-${practicePart}-${activeTargetIndex}`;
+
+        const handleExitExam = () => {
+            setActivePartPracticeContext(null);
+            setActiveExam(null);
+        };
+
+        const handleCycleDrill = (delta: number) => {
+            if (isPracticeItem || matchedTargets.length <= 1) return;
+            launchResolvedDrillTarget(
+                { id: activeExam.drillId, skill: activeExam.skill, title: activeExam.drillName },
+                matchedTargets,
+                activeTargetIndex + delta
+            );
+        };
 
         return (
             <div className="h-[calc(100vh-32px)] bg-[#F2F2F2] flex flex-col overflow-hidden">
-                <div className="bg-[#141519] border-b border-zinc-800 px-6 py-3 flex items-center justify-between shrink-0">
+                <div className="bg-[#141519] border-b border-zinc-800 px-6 py-3 flex items-center justify-between gap-4 shrink-0">
                     <button
                         onClick={handleExitExam}
-                        className="text-sm font-medium text-zinc-300 hover:text-white flex items-center gap-2 bg-zinc-800/60 px-3 py-1.5 rounded-lg border border-zinc-700/50 transition-all"
+                        className="text-sm font-medium text-zinc-300 hover:text-white flex items-center gap-2 bg-zinc-800/60 px-3 py-1.5 rounded-lg border border-zinc-700/50 transition-all shrink-0"
                     >
                         ← Back to Part Practice
                     </button>
-                    <div className="text-sm font-semibold text-zinc-200">
-                        {isPracticeItem
-                            ? activeExam.title
-                            : `${activeExam.skill.toUpperCase()} — ${activeExam.title}`}
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="text-sm font-semibold text-zinc-200 truncate">
+                            {isPracticeItem
+                                ? activeExam.title
+                                : `${activeExam.skill.toUpperCase()} — ${activeExam.drillName} · ${activeExam.title} (Part ${practicePart})`}
+                        </div>
+                        {!isPracticeItem && matchedTargets.length > 1 && (
+                            <button
+                                onClick={() => handleCycleDrill(1)}
+                                className="text-xs font-medium text-zinc-300 hover:text-white bg-zinc-800/80 hover:bg-zinc-700/80 px-2.5 py-1 rounded-lg border border-zinc-700/60 transition-all shrink-0"
+                                title="Switch to another matching Cambridge drill for this question type"
+                            >
+                                Drill {activeTargetIndex + 1}/{matchedTargets.length} · Next →
+                            </button>
+                        )}
                     </div>
                 </div>
                 <div className="flex-1 min-h-0 overflow-y-auto">
                     {activeExam.skill === 'reading' && (
                         <IELTSReadingExam
+                            key={runnerKey}
                             candidateEmail={userEmail}
                             mode="part-practice"
                             practicePart={practicePart}
@@ -341,11 +876,15 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                             testNumber={testNumber}
                             sourceType={sourceType}
                             category={category}
+                            attemptType={attemptType}
+                            drillName={drillName}
+                            questionTypeFilter={questionTypeFilter}
                             onExit={handleExitExam}
                         />
                     )}
                     {activeExam.skill === 'listening' && (
                         <IELTSListeningExam
+                            key={runnerKey}
                             candidateEmail={userEmail}
                             mode="part-practice"
                             practicePart={practicePart}
@@ -353,11 +892,15 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                             testNumber={testNumber}
                             sourceType={sourceType}
                             category={category}
+                            attemptType={attemptType}
+                            drillName={drillName}
+                            questionTypeFilter={questionTypeFilter}
                             onExit={handleExitExam}
                         />
                     )}
                     {activeExam.skill === 'writing' && (
                         <IELTSWritingExam
+                            key={runnerKey}
                             candidateEmail={userEmail}
                             mode="part-practice"
                             practicePart={practicePart}
@@ -365,11 +908,15 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                             testNumber={testNumber}
                             sourceType={sourceType}
                             moduleType={category}
+                            attemptType={attemptType}
+                            drillName={drillName}
+                            questionTypeFilter={questionTypeFilter}
                             onExit={handleExitExam}
                         />
                     )}
                     {activeExam.skill === 'speaking' && (
                         <SpeakingExamWorkspace
+                            key={runnerKey}
                             candidateEmail={userEmail}
                             mode="part-practice"
                             practicePart={practicePart}
@@ -626,9 +1173,14 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                 {/* ═══ QUESTION TYPES TAB ═══ */}
                 {activeTab === 'question_types' && (
                     <>
-                        <div className="mb-6">
-                            <h2 className="text-lg font-bold text-white">Practice by question type</h2>
-                            <p className="text-xs text-zinc-400 mt-1">Choose a Reading, Listening, or Writing question family. Practice with authentic Cambridge context and focused feedback.</p>
+                        <div className="mb-6 flex items-center justify-between gap-4">
+                            <div>
+                                <h2 className="text-lg font-bold text-white">Practice by question type</h2>
+                                <p className="text-xs text-zinc-400 mt-1">Choose a Reading, Listening, or Writing question family. Practice with authentic Cambridge context and focused feedback.</p>
+                            </div>
+                            {isLoadingCatalog && (
+                                <span className="text-[11px] text-zinc-400 shrink-0">Syncing live question bank…</span>
+                            )}
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -641,22 +1193,31 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                                     Reading
                                 </h3>
                                 <div className="space-y-2 pr-1">
-                                    {READING_DRILLS.map(drill => (
-                                        <button
-                                            key={drill.id}
-                                            onClick={() => handleDrillClick(drill)}
-                                            className="w-full bg-[#141519] border border-zinc-800/80 hover:border-zinc-700 rounded-xl p-4 flex items-center gap-3 transition-all text-left"
-                                        >
-                                            <div className="flex-1 min-w-0">
-                                                <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                <p className="text-[11px] text-zinc-500 mt-0.5">{drill.drillsCount} drills · {drill.questionsCount} questions</p>
-                                                <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                            </div>
-                                            <div className="bg-zinc-800/80 hover:bg-zinc-700 text-blue-400 p-2 rounded-lg shrink-0">
-                                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                            </div>
-                                        </button>
-                                    ))}
+                                    {READING_DRILLS.map(drill => {
+                                        const targets = getResolvedTargetsForDrill(drill.id, 'reading');
+                                        const liveDrillsCount = targets.length;
+                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                        const isDisabled = liveDrillsCount === 0;
+                                        return (
+                                            <button
+                                                key={drill.id}
+                                                disabled={isDisabled}
+                                                onClick={() => handleDrillClick(drill)}
+                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
+                                            >
+                                                <div className="flex-1 min-w-0">
+                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
+                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                    </p>
+                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
+                                                </div>
+                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-blue-400 p-2 rounded-lg shrink-0">
+                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             </div>
 
@@ -669,22 +1230,31 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                                     Listening
                                 </h3>
                                 <div className="space-y-2 pr-1">
-                                    {LISTEN_DRILLS.map(drill => (
-                                        <button
-                                            key={drill.id}
-                                            onClick={() => handleDrillClick(drill)}
-                                            className="w-full bg-[#141519] border border-zinc-800/80 hover:border-zinc-700 rounded-xl p-4 flex items-center gap-3 transition-all text-left"
-                                        >
-                                            <div className="flex-1 min-w-0">
-                                                <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                <p className="text-[11px] text-zinc-500 mt-0.5">{drill.drillsCount} drills · {drill.questionsCount} questions</p>
-                                                <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                            </div>
-                                            <div className="bg-zinc-800/80 hover:bg-zinc-700 text-emerald-400 p-2 rounded-lg shrink-0">
-                                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                            </div>
-                                        </button>
-                                    ))}
+                                    {LISTEN_DRILLS.map(drill => {
+                                        const targets = getResolvedTargetsForDrill(drill.id, 'listening');
+                                        const liveDrillsCount = targets.length;
+                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                        const isDisabled = liveDrillsCount === 0;
+                                        return (
+                                            <button
+                                                key={drill.id}
+                                                disabled={isDisabled}
+                                                onClick={() => handleDrillClick(drill)}
+                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
+                                            >
+                                                <div className="flex-1 min-w-0">
+                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
+                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                    </p>
+                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
+                                                </div>
+                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-emerald-400 p-2 rounded-lg shrink-0">
+                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             </div>
 
@@ -697,22 +1267,31 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
                                     Writing
                                 </h3>
                                 <div className="space-y-2 pr-1">
-                                    {WRITING_DRILLS.map(drill => (
-                                        <button
-                                            key={drill.id}
-                                            onClick={() => handleDrillClick(drill)}
-                                            className="w-full bg-[#141519] border border-zinc-800/80 hover:border-zinc-700 rounded-xl p-4 flex items-center gap-3 transition-all text-left"
-                                        >
-                                            <div className="flex-1 min-w-0">
-                                                <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                <p className="text-[11px] text-zinc-500 mt-0.5">{drill.drillsCount} drills · {drill.questionsCount} questions</p>
-                                                <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                            </div>
-                                            <div className="bg-zinc-800/80 hover:bg-zinc-700 text-amber-400 p-2 rounded-lg shrink-0">
-                                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                            </div>
-                                        </button>
-                                    ))}
+                                    {WRITING_DRILLS.map(drill => {
+                                        const targets = getResolvedTargetsForDrill(drill.id, 'writing');
+                                        const liveDrillsCount = targets.length;
+                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                        const isDisabled = liveDrillsCount === 0;
+                                        return (
+                                            <button
+                                                key={drill.id}
+                                                disabled={isDisabled}
+                                                onClick={() => handleDrillClick(drill)}
+                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
+                                            >
+                                                <div className="flex-1 min-w-0">
+                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
+                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                    </p>
+                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
+                                                </div>
+                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-amber-400 p-2 rounded-lg shrink-0">
+                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
+                                                </div>
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             </div>
                         </div>

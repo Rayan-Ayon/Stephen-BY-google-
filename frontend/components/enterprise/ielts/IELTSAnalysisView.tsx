@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
+import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 import StudentDisputeButtonAndModal from './StudentDisputeButtonAndModal';
 import { useExamData, type ReadingPassageItem, type SupabaseQuestionData } from '@/hooks/useExamData';
 import PerformanceBreakdown, { type QuestionTypeStat, type PassageStat } from '../analysis/PerformanceBreakdown';
@@ -1287,11 +1288,13 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
                     }
                 }
                 if (!attemptRow && currentUserId && (rawData.skill === 'reading' || rawData.skill === 'listening')) {
-                    const { data: latest } = await (supabase as any)
-                        .from('exam_attempts')
-                        .select('*')
-                        .eq('module', rawData.skill)
-                        .eq('user_id', currentUserId)
+                    const { data: latest } = await applySupabaseWorkspaceFilter(
+                        (supabase as any)
+                            .from('exam_attempts')
+                            .select('*')
+                            .eq('module', rawData.skill)
+                            .eq('user_id', currentUserId)
+                    )
                         .order('created_at', { ascending: false })
                         .limit(1)
                         .maybeSingle();

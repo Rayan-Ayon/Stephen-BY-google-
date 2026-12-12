@@ -7,10 +7,22 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+dist-ssr/
 *.local
+
+# Environment files (keep .env.example templates tracked)
+.env
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+!everything-claude-code/.env.example
+backend/.env
+frontend/.env
+frontend/.env.local
 
 # Editor directories and files
 .vscode/*
@@ -22,13 +34,19 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-.env
-.env.local
 .graphify-out
 
-# Python
+# Python & Local Databases / Runtime Logs
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 *$py.class
 *.db
-
+*.sqlite
+*.sqlite*
+backend/stephen.db
+backend/uvicorn_err.txt
+backend/uvicorn_out.txt
+backend/debug_gemini_audio.wav
+scratch/

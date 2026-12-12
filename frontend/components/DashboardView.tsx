@@ -1,11 +1,15 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
     FireIcon, LightningIcon, XIcon,
     PlayCircleIcon, CalendarIcon, BookOpenIcon, MicIcon,
     HeadphonesIcon, PenIcon, TargetIcon, ClockIcon
 } from './icons';
 import DashboardTopHeader from './DashboardTopHeader';
+import {
+    fetchAllStudentActivity,
+    subscribeToActivityUpdates,
+} from '@/services/streakService';
 
 interface DashboardViewProps {
     userEmail: string;
@@ -14,6 +18,45 @@ interface DashboardViewProps {
 
 const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) => {
     const [tourDismissed, setTourDismissed] = useState(false);
+    const [liveStats, setLiveStats] = useState<{
+        overallBand: number | null;
+        currentStreak: number;
+        sevenDayMinutes: number;
+        totalMinutes: number;
+        totalXp: number;
+        skills: Record<'reading' | 'listening' | 'writing' | 'speaking', number | null>;
+    }>({
+        overallBand: null,
+        currentStreak: 0,
+        sevenDayMinutes: 0,
+        totalMinutes: 0,
+        totalXp: 0,
+        skills: { reading: null, listening: null, writing: null, speaking: null },
+    });
+
+    const loadStats = useCallback(async () => {
+        try {
+            const res = await fetchAllStudentActivity();
+            setLiveStats({
+                overallBand: res.summary.overallBand,
+                currentStreak: res.summary.currentStreak,
+                sevenDayMinutes: res.summary.sevenDayMinutes,
+                totalMinutes: res.summary.totalMinutes,
+                totalXp: res.summary.totalXp,
+                skills: res.summary.latestBandByModule,
+            });
+        } catch {
+            // keep default zero state
+        }
+    }, []);
+
+    useEffect(() => {
+        loadStats();
+        return subscribeToActivityUpdates(() => {
+            loadStats();
+        });
+    }, [loadStats]);
+
     const username = userEmail.split('@')[0] || 'User';
 
     const getGreeting = () => {
@@ -67,8 +110,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         <TargetIcon className="w-4 h-4 text-brand" />
                     </div>
                     <p className="text-secondary text-[13px] mb-3">Overall Band</p>
-                    <p className="text-[28px] font-bold text-white leading-none mb-1">—</p>
-                    <p className="text-muted text-[12px]">Take a test to see your band score</p>
+                    <p className="text-[28px] font-bold text-white leading-none mb-1">
+                        {liveStats.overallBand != null ? `Band ${liveStats.overallBand}` : '—'}
+                    </p>
+                    <p className="text-muted text-[12px]">
+                        {liveStats.overallBand != null ? 'Current Estimated Band' : 'Take a test to see your band score'}
+                    </p>
                 </div>
 
                 {/* 2. Day Streak */}
@@ -77,8 +124,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         <FireIcon className="w-4 h-4 text-[#F59E0B]" />
                     </div>
                     <p className="text-secondary text-[13px] mb-3">Day Streak</p>
-                    <p className="text-[28px] font-bold text-white leading-none mb-1">0 <span className="text-[14px] font-normal text-secondary">days</span></p>
-                    <p className="text-muted text-[12px]">Keep the momentum going</p>
+                    <p className="text-[28px] font-bold text-white leading-none mb-1">
+                        {liveStats.currentStreak} <span className="text-[14px] font-normal text-secondary">days</span>
+                    </p>
+                    <p className="text-muted text-[12px]">
+                        {liveStats.currentStreak > 0 ? 'Keep the momentum going' : 'Start your streak today'}
+                    </p>
                 </div>
 
                 {/* 3. Practice Time */}
@@ -88,10 +139,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                     </div>
                     <p className="text-secondary text-[13px] mb-1">Practice time</p>
                     <p className="text-[11px] text-[#10B981] font-medium mb-1">Last 7 days</p>
-                    <p className="text-[28px] font-bold text-white leading-none mb-3">6 <span className="text-[14px] font-normal text-secondary">min</span></p>
+                    <p className="text-[28px] font-bold text-white leading-none mb-3">
+                        {liveStats.sevenDayMinutes} <span className="text-[14px] font-normal text-secondary">min</span>
+                    </p>
                     <div className="border-t border-[#222732] pt-2 flex items-center justify-between">
                         <span className="text-muted text-[11px]">Total tracked</span>
-                        <span className="text-secondary text-[11px] font-medium">6 min</span>
+                        <span className="text-secondary text-[11px] font-medium">{liveStats.totalMinutes} min</span>
                     </div>
                 </div>
 
@@ -101,7 +154,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         <LightningIcon className="w-4 h-4 text-[#A855F7]" />
                     </div>
                     <p className="text-secondary text-[13px] mb-3">Total experience</p>
-                    <p className="text-[28px] font-bold text-white leading-none mb-1">140 XP</p>
+                    <p className="text-[28px] font-bold text-white leading-none mb-1">{liveStats.totalXp} XP</p>
                     <p className="text-muted text-[12px]">Every effort adds up</p>
                 </div>
             </div>
@@ -171,7 +224,10 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         Big dreams.<br />Small daily steps.
                     </h2>
                     <p className="text-[#A0A6B2] text-[13px] mb-5">Your next band starts with today's practice. Let's make it count, together.</p>
-                    <button className="bg-brandSolid hover:brightness-110 text-white text-sm font-semibold px-6 py-3 rounded-full transition-all">
+                    <button
+                        onClick={() => onNavigate('study_plan')}
+                        className="bg-brandSolid hover:brightness-110 text-white text-sm font-semibold px-6 py-3 rounded-full transition-all"
+                    >
                         Continue learning →
                     </button>
                 </div>
@@ -186,24 +242,30 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         <h3 className="text-lg font-bold text-white">Make time for your skills</h3>
                         <p className="text-secondary text-[13px]">Four skills. One step closer to your goal.</p>
                     </div>
-                    <button className="text-brand text-sm font-semibold hover:underline">All tests →</button>
+                    <button
+                        onClick={() => onNavigate('part_practice')}
+                        className="text-brand text-sm font-semibold hover:underline"
+                    >
+                        All tests →
+                    </button>
                 </div>
 
                 <div className="grid grid-cols-4 gap-3">
                     {[
-                        { key: 'reading_hub', label: 'Reading', icon: BookOpenIcon, iconBg: '#1E293B', iconColor: '#3B82F6', linkColor: 'text-[#3B82F6]' },
-                        { key: 'listening_engine', label: 'Listening', icon: HeadphonesIcon, iconBg: '#2E1E18', iconColor: '#F97316', linkColor: 'text-[#F97316]' },
-                        { key: 'writing_lab', label: 'Writing', icon: PenIcon, iconBg: '#142E23', iconColor: '#10B981', linkColor: 'text-[#10B981]' },
-                        { key: 'speaking_studio', label: 'Speaking', icon: MicIcon, iconBg: '#261B33', iconColor: '#A855F7', linkColor: 'text-[#A855F7]' },
+                        { key: 'reading_hub', mod: 'reading' as const, label: 'Reading', icon: BookOpenIcon, iconBg: '#1E293B', iconColor: '#3B82F6', linkColor: 'text-[#3B82F6]' },
+                        { key: 'listening_engine', mod: 'listening' as const, label: 'Listening', icon: HeadphonesIcon, iconBg: '#2E1E18', iconColor: '#F97316', linkColor: 'text-[#F97316]' },
+                        { key: 'writing_lab', mod: 'writing' as const, label: 'Writing', icon: PenIcon, iconBg: '#142E23', iconColor: '#10B981', linkColor: 'text-[#10B981]' },
+                        { key: 'speaking_studio', mod: 'speaking' as const, label: 'Speaking', icon: MicIcon, iconBg: '#261B33', iconColor: '#A855F7', linkColor: 'text-[#A855F7]' },
                     ].map((skill) => {
                         const Icon = skill.icon;
+                        const skillScore = liveStats.skills[skill.mod];
                         return (
                             <div key={skill.key} className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 flex flex-col shadow-sm">
                                 <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3" style={{ backgroundColor: skill.iconBg }}>
                                     <Icon className="w-5 h-5" style={{ color: skill.iconColor }} />
                                 </div>
                                 <h4 className="text-[14px] font-bold text-white mb-0.5">{skill.label}</h4>
-                                <p className="text-[12px] text-muted mb-3">No score yet</p>
+                                <p className="text-[12px] text-muted mb-3">{skillScore != null ? `Band ${skillScore}` : 'No score yet'}</p>
                                 <button
                                     onClick={() => onNavigate(skill.key)}
                                     className={`text-[13px] font-semibold ${skill.linkColor} hover:underline mt-auto text-left`}
@@ -225,7 +287,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                         <h3 className="text-lg font-bold text-white">Today's Tasks</h3>
                         <p className="text-secondary text-[13px]">Your tasks for today (0/1 completed)</p>
                     </div>
-                    <button className="text-brand text-sm font-semibold hover:underline">View plan →</button>
+                    <button
+                        onClick={() => onNavigate('study_plan')}
+                        className="text-brand text-sm font-semibold hover:underline"
+                    >
+                        View plan →
+                    </button>
                 </div>
 
                 <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 flex items-center justify-between shadow-sm">
@@ -244,7 +311,10 @@ const DashboardView: React.FC<DashboardViewProps> = ({ userEmail, onNavigate }) 
                             </p>
                         </div>
                     </div>
-                    <button className="bg-[#1D1B26] hover:bg-[#252330] text-white text-[13px] font-semibold px-5 py-2.5 rounded-full transition-all flex items-center gap-2 border border-[#222732]">
+                    <button
+                        onClick={() => onNavigate('ai_speaking_partner')}
+                        className="bg-[#1D1B26] hover:bg-[#252330] text-white text-[13px] font-semibold px-5 py-2.5 rounded-full transition-all flex items-center gap-2 border border-[#222732]"
+                    >
                         Start <span className="text-[#F59E0B]">⚡</span> +20 XP →
                     </button>
                 </div>

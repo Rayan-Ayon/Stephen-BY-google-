@@ -21,6 +21,20 @@ class ModelAnswer(BaseModel):
     bn: str = ""
 
 
+class TextbookCitation(BaseModel):
+    id: str = ""
+    book_title: str
+    chapter: str
+    page: int
+    rule_category: str
+    criterion_code: str = "GRA"
+    rule_title: str = ""
+    exact_excerpt: str
+    bad_example: str = ""
+    good_example: str = ""
+    matched_reason: str = ""
+
+
 class TaskEvaluation(BaseModel):
     band: float
     criteria: Any
@@ -29,6 +43,7 @@ class TaskEvaluation(BaseModel):
     grammarCorrections: list[GrammarCorrection] = []
     modelAnswer: ModelAnswer
     summary: str = ""
+    textbook_citations: list[TextbookCitation] = []
 
 
 class EvaluationRequest(BaseModel):
@@ -44,12 +59,15 @@ class EvaluationRequest(BaseModel):
     task1MinWords: int = 150
     task2MinWords: int = 250
     submissionId: str | None = None
+    org_id: str | None = None
+    workspace_scope: str | None = None
 
 
 class EvaluationResponse(BaseModel):
     overallBand: float
     task1: TaskEvaluation | None = None
     task2: TaskEvaluation | None = None
+    textbook_citations: list[TextbookCitation] = []
 
 
 # ── IELTS Writing Studio & Diagnostic Schemas ──
@@ -78,6 +96,8 @@ class WritingDiagnosticRequest(BaseModel):
     task_type: str = "task2"  # 'academic_task1' | 'gt_task1' | 'task2'
     target_band: str = "9.0"  # '7.0' | '8.0' | '9.0'
     prompt_text: str | None = None
+    org_id: str | None = None
+    workspace_scope: str | None = None
 
 
 class WritingDiagnosticResponse(BaseModel):
@@ -109,6 +129,8 @@ class GenerateModelAnswerRequest(BaseModel):
     prompt_text: str = ""
     image_base64: str | None = None
     target_band: str = "9.0"
+    org_id: str | None = None
+    workspace_scope: str | None = None
 
 
 class GenerateModelAnswerResponse(BaseModel):
@@ -125,6 +147,8 @@ class GenerateModelAnswerResponse(BaseModel):
 class OCRTranscribeRequest(BaseModel):
     image_base64: str
     task_type: str = "task2"
+    org_id: str | None = None
+    workspace_scope: str | None = None
 
 
 class OCRTranscribeResponse(BaseModel):

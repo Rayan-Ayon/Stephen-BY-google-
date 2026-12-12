@@ -10,6 +10,7 @@ import {
     AlertTriangle,
     ChevronDown,
     Lightbulb,
+    BookOpen,
 } from 'lucide-react';
 import StudentDisputeButtonAndModal from '../ielts/StudentDisputeButtonAndModal';
 import {
@@ -19,8 +20,13 @@ import type {
     WritingEvaluationPayload,
     WritingCriterion,
     WritingRewrite,
+    TextbookCitation,
 } from '@/services/writing/writingEvaluationService';
 import type { AnalysisSegment } from '../ielts/analysisMockData';
+import {
+    getStudentVerifiedFeedback,
+    type StudentVerifiedFeedbackItem,
+} from '@/services/orgService';
 
 /* ─── Props ─────────────────────────────────────────────────────────────── */
 
@@ -48,6 +54,25 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
         attempt,
         autoFetch: !evaluationProp,
     });
+    const [syncedTeacherReview, setSyncedTeacherReview] = useState<StudentVerifiedFeedbackItem | null>(null);
+
+    useEffect(() => {
+        let active = true;
+        const targetId = String(attemptId || attempt?.id || '');
+        if (!targetId) return;
+        getStudentVerifiedFeedback()
+            .then((res) => {
+                if (!active) return;
+                const match = (res?.feedback || []).find(
+                    (f) => f.module === 'writing' && String(f.submission_id) === targetId
+                );
+                if (match) setSyncedTeacherReview(match);
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, [attemptId, attempt?.id]);
 
     const data: WritingEvaluationPayload | null = evaluationProp || fetchedEval;
 
@@ -201,11 +226,10 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
             },
         ];
 
-        if (!activeEvaluation?.criteria) {
+        const critObj = activeEvaluation?.criteriaDetails || activeEvaluation?.criteria;
+        if (!critObj) {
             return defaultCriteria;
         }
-
-        const critObj = activeEvaluation.criteria;
 
         if (Array.isArray(critObj)) {
             return critObj.map((item: any) => ({
@@ -226,9 +250,9 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
             const lk = key.toLowerCase();
             const isTaKey = lk === 'ta' || lk === 'taskachievement' || lk === 'task_achievement';
             const isTrKey = lk === 'tr' || lk === 'taskresponse' || lk === 'task_response';
-            const isCcKey = lk === 'cc' || lk === 'coherencecohesion' || lk === 'coherence_cohesion';
-            const isLrKey = lk === 'lr' || lk === 'lexicalresource' || lk === 'lexical_resource';
-            const isGraKey = lk === 'gra' || lk === 'grammaticalrange' || lk === 'grammatical_range';
+            const isCcKey = lk === 'cc' || lk === 'coherencecohesion' || lk === 'coherence_cohesion' || lk === 'coherence';
+            const isLrKey = lk === 'lr' || lk === 'lexicalresource' || lk === 'lexical_resource' || lk === 'lexical';
+            const isGraKey = lk === 'gra' || lk === 'grammaticalrange' || lk === 'grammatical_range' || lk === 'grammar';
 
             let code = isTaKey ? 'TA' : isTrKey ? 'TR' : isCcKey ? 'CC' : isLrKey ? 'LR' : isGraKey ? 'GRA' : key.toUpperCase();
             if (isT1 && code === 'TR') code = 'TA';
@@ -290,8 +314,26 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
         return data?.overallBand ?? attempt?.band ?? attempt?.overall_band ?? (isUnderLength ? 1.5 : 6.5);
     }, [isUnderLength, task1, task2, data, attempt]);
 
-    const teacherVerifiedBand = Math.min(9.0, rawBand + 0.5);
-    const displayedBand = scoreViewMode === 'teacher' ? teacherVerifiedBand : rawBand;
+    const liveTeacherOverrideBand =
+        syncedTeacherReview?.teacher_override_band ??
+        attempt?.teacher_override_band ??
+        null;
+    const liveTeacherFeedback =
+        syncedTeacherReview?.teacher_feedback ??
+        attempt?.teacher_feedback ??
+        null;
+    const liveReviewedBy =
+        syncedTeacherReview?.reviewed_by_email ??
+        attempt?.reviewed_by_email ??
+        null;
+    const teacherVerifiedBand =
+        liveTeacherOverrideBand != null
+            ? Number(liveTeacherOverrideBand)
+            : Math.min(9.0, rawBand + 0.5);
+    const displayedBand =
+        scoreViewMode === 'teacher' || liveTeacherOverrideBand != null
+            ? teacherVerifiedBand
+            : rawBand;
     const targetBand = data?.targetBand ?? 7.5;
 
     // Surgical Grammar Corrections
@@ -340,6 +382,16 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
     }, [activeEvaluation, currentTask, activeTaskTab]);
 
     const examinerSummary = activeEvaluation?.summary;
+    const textbookCitations: TextbookCitation[] = useMemo(() => {
+        const raw =
+            activeEvaluation?.textbook_citations ||
+            activeEvaluation?.textbookCitations ||
+            currentTask?.evaluation?.textbook_citations ||
+            evalObj?.textbook_citations ||
+            data?.textbook_citations ||
+            [];
+        return Array.isArray(raw) ? raw : [];
+    }, [activeEvaluation, currentTask, evalObj, data]);
     const cefrLevel = displayedBand >= 8.0 ? 'C2 Proficiency' : displayedBand >= 7.0 ? 'C1 Advanced' : displayedBand >= 6.0 ? 'B2 Vantage' : displayedBand >= 4.0 ? 'B1 Intermediate' : 'A1 Breakthrough';
 
     if (isLoading && !data && !attempt) {
@@ -409,6 +461,28 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
 
             {/* ── SCROLLING ANALYTICS & DIAGNOSTICS WORKSPACE ── */}
             <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-6 space-y-6">
+                {liveTeacherOverrideBand != null && (
+                    <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex flex-wrap items-start justify-between gap-4">
+                        <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
+                                    Teacher Override Band: {Number(liveTeacherOverrideBand).toFixed(1)}
+                                </span>
+                                {liveReviewedBy && (
+                                    <span className="text-[11px] text-emerald-200/80">
+                                        Verified by {liveReviewedBy}
+                                    </span>
+                                )}
+                            </div>
+                            {liveTeacherFeedback && (
+                                <p className="text-xs text-slate-200 leading-relaxed pt-1">
+                                    <strong className="text-emerald-300 mr-1">Instructor Note:</strong>
+                                    {liveTeacherFeedback}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                )}
                 {/* ════ SECTION 1: TOP 4 TELEMETRY KPI SNAPSHOT CARDS ════ */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     {/* Card 1: Overall Band Score */}
@@ -802,6 +876,97 @@ export const WritingEvaluationCanvas: React.FC<WritingEvaluationCanvasProps> = (
                         </div>
                     </div>
                 </div>
+
+                {/* ════ SECTION 5: SPLIT-SCREEN TEXTBOOK GROUNDING & ERROR INSPECTOR ════ */}
+                {textbookCitations.length > 0 && (
+                    <div className="bg-[#15181E] border border-[#222732] rounded-2xl p-6 shadow-sm space-y-4">
+                        <div className="flex items-center justify-between pb-3 border-b border-[#222732] flex-wrap gap-2">
+                            <div>
+                                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                    <BookOpen className="w-4 h-4 text-emerald-400" />
+                                    Textbook Grounding &amp; Split-Screen Error Inspector
+                                </h3>
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                    Side-by-side comparison pairing detected essay patterns with verified IELTS reference rules
+                                </p>
+                            </div>
+                            <span className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full">
+                                {textbookCitations.length} Grounded Citation{textbookCitations.length > 1 ? 's' : ''}
+                            </span>
+                        </div>
+
+                        <div className="space-y-3">
+                            {textbookCitations.map((cit, idx) => (
+                                <div
+                                    key={cit.id || `${cit.book_title}-${cit.page}-${idx}`}
+                                    className="grid grid-cols-1 lg:grid-cols-2 gap-4 bg-[#0D0F12] border border-[#222732] rounded-xl p-4"
+                                >
+                                    {/* Left Split: Essay Trigger & Bad vs Good Upgrade */}
+                                    <div className="space-y-2.5">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400 bg-amber-950/40 border border-amber-800/40 px-2 py-0.5 rounded">
+                                                {cit.criterion_code || cit.rule_category} · Error Inspector
+                                            </span>
+                                            {cit.matched_reason && (
+                                                <span className="text-[11px] text-slate-400 truncate max-w-full">
+                                                    {cit.matched_reason}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        {cit.rule_title && (
+                                            <p className="text-xs font-bold text-white">{cit.rule_title}</p>
+                                        )}
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                            {cit.bad_example && (
+                                                <div className="p-2.5 rounded-lg bg-rose-950/30 border border-rose-900/40 space-y-1">
+                                                    <span className="text-[9px] font-bold uppercase tracking-wider text-rose-400 block">
+                                                        Avoid (Band 5–6 Pattern)
+                                                    </span>
+                                                    <p className="text-rose-200/90 leading-relaxed font-mono text-[11px]">
+                                                        {cit.bad_example}
+                                                    </p>
+                                                </div>
+                                            )}
+                                            {cit.good_example && (
+                                                <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-900/40 space-y-1">
+                                                    <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-400 block">
+                                                        Band 8+ Upgrade
+                                                    </span>
+                                                    <p className="text-emerald-200/90 leading-relaxed font-mono text-[11px]">
+                                                        {cit.good_example}
+                                                    </p>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Right Split: Grounded Textbook Rule & Page Citation */}
+                                    <div className="bg-[#14171F] border border-[#222732] rounded-xl p-3.5 flex flex-col justify-between space-y-2">
+                                        <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                                                <span className="text-xs font-bold text-emerald-300">
+                                                    {cit.book_title}
+                                                </span>
+                                                <span className="text-[10px] font-mono text-slate-400 bg-[#0D0F12] border border-[#222732] px-2 py-0.5 rounded">
+                                                    {cit.chapter} · p.{cit.page}
+                                                </span>
+                                            </div>
+                                            <p className="text-xs text-slate-300 leading-relaxed">
+                                                {cit.exact_excerpt}
+                                            </p>
+                                        </div>
+                                        <div className="pt-2 border-t border-[#222732] flex items-center justify-between text-[10px] font-mono text-slate-500">
+                                            <span>Category: {cit.rule_category}</span>
+                                            <span className="text-emerald-400/80">RAG Verified Citation</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
             </div>
         </div>
     );

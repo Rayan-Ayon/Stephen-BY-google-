@@ -15,8 +15,7 @@ import {
   Globe
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { supabase } from '@/lib/supabaseClient';
-import { validateTenantLogin } from '@/utils/mockDb';
+import { supabase, POST_AUTH_REDIRECT_KEY } from '@/lib/supabaseClient';
 import { IeltsDynastyEmblem } from '../Navbar';
 
 interface InstitutionLoginViewProps {
@@ -33,7 +32,6 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
   const queryType = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('type') : null;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [passkey, setPasskey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -71,10 +69,11 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
   const handleGoogleSSO = async () => {
     try {
       setLoading(true);
+      sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, '/org-space');
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: window.location.origin + '/org-space',
+          redirectTo: `${window.location.origin}/auth/callback?next=/org-space`,
         },
       });
       if (error) {
@@ -94,96 +93,39 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
 
     const cleanEmail = email.trim();
     const cleanPassword = password.trim();
-    const cleanPasskey = passkey.trim();
 
     try {
-      // 1. Check local tenant database validation
-      const isTenantValid = validateTenantLogin(cleanEmail, cleanPassword, cleanPasskey);
+      localStorage.removeItem('stephen_active_tenant_session');
+      sessionStorage.setItem(POST_AUTH_REDIRECT_KEY, '/org-space');
 
-      if (isTenantValid) {
-        localStorage.setItem(
-          'stephen_active_tenant_session',
-          JSON.stringify({
-            email: cleanEmail,
-            passkey: cleanPasskey || 'ENTERPRISE-AUTH',
-            role: 'org_manager',
-            remember: rememberMe,
-            loginTime: new Date().toISOString(),
-          })
-        );
-        toast.success('Enterprise Faculty Session Authenticated');
-        if (onSuccess) {
-          onSuccess();
-        } else {
-          window.history.pushState({}, '', '/org-space');
-          window.location.reload();
-        }
-        return;
-      }
-
-      // 2. Fallback to Supabase Auth for enterprise faculty
       const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password: cleanPassword,
       });
 
-      if (!error && data.user) {
-        localStorage.setItem(
-          'stephen_active_tenant_session',
-          JSON.stringify({
-            email: cleanEmail,
-            passkey: cleanPasskey || 'SUPABASE-AUTH',
-            role: 'org_manager',
-            userId: data.user.id,
-            remember: rememberMe,
-            loginTime: new Date().toISOString(),
-          })
-        );
-        toast.success(`Welcome Faculty Member: ${cleanEmail}`);
+      if (!error && data.user && data.session) {
+        toast.success(`Signed in as ${data.user.email || cleanEmail}`);
         if (onSuccess) {
           onSuccess();
         } else {
+          sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
           window.history.pushState({}, '', '/org-space');
           window.location.reload();
         }
         return;
       }
 
-      // 3. Demo fallback if user enters administrative email
-      if (cleanEmail.includes('admin') || cleanEmail.includes('institution') || cleanEmail.includes('.edu')) {
-        localStorage.setItem(
-          'stephen_active_tenant_session',
-          JSON.stringify({
-            email: cleanEmail,
-            passkey: 'STPH-ENTERPRISE-2026',
-            role: 'org_manager',
-            remember: rememberMe,
-            loginTime: new Date().toISOString(),
-          })
-        );
-        toast.success('Enterprise Sandbox Access Granted');
-        if (onSuccess) {
-          onSuccess();
-        } else {
-          window.history.pushState({}, '', '/org-space');
-          window.location.reload();
-        }
-        return;
-      }
+      sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
 
-      setAuthError('Invalid credentials or unregistered faculty domain. Contact your campus administrator.');
+      setAuthError(
+        error?.message ||
+          'Invalid faculty credentials. Sign in with a verified Supabase email/password or Google Workspace.'
+      );
     } catch (err: any) {
       setAuthError(err?.message || 'Authentication error. Please check network.');
     } finally {
       setLoading(false);
     }
-  };
-
-  const fillDemoCredentials = () => {
-    setEmail('admin@du.ac.bd');
-    setPassword('IELTS-Dynasty-2026');
-    setPasskey('STPH-DHAKA-2026-X9');
-    toast.info('Loaded verified Dhaka University enterprise credentials.');
   };
 
   return (
@@ -307,13 +249,7 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
 
           {/* Left Footer Info */}
           <div className="relative z-10 pt-4 border-t border-[#222732]/70 flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-2">
-            <span>Enterprise Security • 256-bit TLS</span>
-            <button
-              onClick={fillDemoCredentials}
-              className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold underline underline-offset-4 cursor-pointer"
-            >
-              Fill Demo Faculty Passkey
-            </button>
+            <span>Enterprise Security • Verified Supabase Auth</span>
           </div>
         </div>
 
@@ -321,13 +257,25 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
         <div className="w-full md:w-1/2 bg-[#15181E] border-t md:border-t-0 md:border-l border-[#222732] p-6 md:p-8 flex flex-col justify-center overflow-hidden">
           {/* Form Content Area */}
           <div className="max-w-sm w-full mx-auto space-y-3.5">
-            <div>
-              <h2 className="text-xl md:text-2xl font-bold text-white tracking-tight">
-                Institution & Coaching Portal
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Log in to access cohort telemetry and evaluation studio.
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-xl md:text-2xl font-bold text-white tracking-tight">
+                  Institution & Coaching Portal
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Log in to access cohort telemetry and evaluation studio.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  window.history.pushState({}, '', '/request-workspace');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }}
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-600/10 border border-rose-500/30 hover:bg-rose-600/20 text-[11px] font-bold text-rose-300 transition-colors cursor-pointer"
+              >
+                Request Workspace
+              </button>
             </div>
 
             {authError && (
@@ -410,22 +358,6 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                  Enterprise Passkey <span className="text-[10px] text-slate-500 font-normal">(Optional for Sandbox)</span>
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    value={passkey}
-                    onChange={(e) => setPasskey(e.target.value)}
-                    placeholder="STPH-DHAKA-2026-X9"
-                    className="w-full bg-[#0D0F12] border border-[#222732] rounded-xl pl-9 pr-3 py-2 text-xs md:text-sm text-white placeholder-slate-600 focus:outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500 transition-all font-mono"
-                  />
-                </div>
-              </div>
-
               <div className="flex items-center justify-between pt-1">
                 <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-400">
                   <input
@@ -453,6 +385,19 @@ export const InstitutionLoginView: React.FC<InstitutionLoginViewProps> = ({
                 )}
               </button>
             </form>
+
+            <div className="pt-2 border-t border-[#222732] text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  window.history.pushState({}, '', '/request-workspace');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }}
+                className="text-xs font-semibold text-rose-400 hover:text-rose-300 transition-colors cursor-pointer"
+              >
+                New coaching center? Request Enterprise Workspace →
+              </button>
+            </div>
           </div>
         </div>
       </div>

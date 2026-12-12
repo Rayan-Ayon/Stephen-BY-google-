@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { supabase } from '../../../supabaseClient';
+import { getActiveWorkspaceTag, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import { addAttempt, rawToBand, formatClock, type SimulationProps } from './ieltsShared';
 import IELTSExitModal from './IELTSExitModal';
 import ListeningAnalysisModal from './ListeningAnalysisModal';
+import {
+    recordPartPracticeAttempt,
+    setActivePartPracticeContext,
+    type PartPracticeQuestionTelemetry,
+    type PartPracticeStatus,
+} from '@/services/part-practice/partPracticeHistoryService';
 
 export interface QuestionGroupMeta {
     part: 1 | 2 | 3 | 4;
@@ -274,6 +281,49 @@ const MapSVG: React.FC = () => (
 
 const normalize = (s: string) => s.trim().toLowerCase();
 
+function matchesListeningQuestionType(groupType: string, instructions: string, filter: string): boolean {
+    const gt = (groupType || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+    const flt = (filter || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+    const isMultiMcq = /\b(two|three|more than one)\b/i.test(instructions || '');
+
+    if (flt === 'MULTIPLE_CHOICE_MULTI') {
+        return gt === 'MULTIPLE_CHOICE_MULTI' || (gt === 'MULTIPLE_CHOICE' && isMultiMcq);
+    }
+    if (flt === 'MULTIPLE_CHOICE') {
+        return gt === 'MULTIPLE_CHOICE' && !isMultiMcq;
+    }
+    if (flt === 'MATCHING_FEATURES') {
+        return gt === 'MATCHING_FEATURES' || gt === 'MATCHING_FEATURES_TABULAR' || gt === 'MATCHING';
+    }
+    if (flt === 'MAP_LABELLING' || flt === 'DIAGRAM_LABELLING') {
+        return gt === 'DIAGRAM_LABELLING' || gt === 'MAP_LABELLING' || gt === 'DIAGRAM_COMPLETION';
+    }
+    if (flt === 'FLOW_CHART_COMPLETION' || flt === 'FLOW_CHART') {
+        return gt === 'FLOW_CHART_COMPLETION' || gt === 'FLOW_CHART';
+    }
+    return gt === flt;
+}
+
+const STATIC_LISTENING_TYPE_RANGES: Record<number, Record<string, { groupIndex: number; groupId: string; qIds: number[] }>> = {
+    1: {
+        NOTE_COMPLETION: { groupIndex: 0, groupId: 'mock-1-0', qIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+    },
+    2: {
+        MATCHING_FEATURES: { groupIndex: 0, groupId: 'mock-2-0', qIds: [11, 12, 13, 14, 15] },
+        MAP_LABELLING: { groupIndex: 1, groupId: 'mock-2-1', qIds: [16, 17, 18, 19, 20] },
+        DIAGRAM_LABELLING: { groupIndex: 1, groupId: 'mock-2-1', qIds: [16, 17, 18, 19, 20] },
+    },
+    3: {
+        MATCHING_FEATURES: { groupIndex: 0, groupId: 'mock-3-0', qIds: [21, 22, 23, 24, 25] },
+        FLOW_CHART_COMPLETION: { groupIndex: 1, groupId: 'mock-3-1', qIds: [26, 27, 28, 29, 30] },
+    },
+    4: {
+        MULTIPLE_CHOICE: { groupIndex: 0, groupId: 'mock-4-0', qIds: [31, 32] },
+        TABLE_COMPLETION: { groupIndex: 1, groupId: 'mock-4-1', qIds: [33, 34, 35, 36, 37] },
+        NOTE_COMPLETION: { groupIndex: 2, groupId: 'mock-4-2', qIds: [38, 39, 40] },
+    },
+};
+
 const WAVEBARS = [10, 18, 26, 14, 30, 22, 12, 28, 16, 24, 20, 10, 26, 18, 30, 14, 22, 12, 28, 16];
 
 type TestState = 'active' | 'evaluating' | 'completed';
@@ -292,6 +342,9 @@ export interface IELTSListeningExamProps {
     testId?: string;
     mode?: 'full_mock' | 'part-practice';
     practicePart?: number;
+    attemptType?: 'part' | 'question_type';
+    drillName?: string;
+    questionTypeFilter?: string;
 }
 
 const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
@@ -308,6 +361,9 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
     testId,
     mode = 'full_mock',
     practicePart = 1,
+    attemptType = 'part',
+    drillName,
+    questionTypeFilter,
 }) => {
     const isPartPractice = mode === 'part-practice';
     const initialPart: 1 | 2 | 3 | 4 = isPartPractice
@@ -617,10 +673,23 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
                         setUseMockFallback(true);
                     }
                     if (hasQuestions) {
-                        const firstSec = parsedSections.find((s) => s.part_number === 1) || parsedSections[0];
-                        const firstGrp = firstSec?.question_groups?.[0];
-                        if (firstGrp) {
-                            setActiveGroupId(firstGrp.id);
+                        const targetPartNum = isPartPractice ? Number(practicePart || 1) : 1;
+                        const targetSec = parsedSections.find((s) => s.part_number === targetPartNum) || parsedSections[0];
+                        const secGroups = targetSec?.question_groups || [];
+                        let targetGrpIdx = 0;
+                        if (isPartPractice && questionTypeFilter && secGroups.length > 0) {
+                            const matchedIdx = secGroups.findIndex((g) =>
+                                matchesListeningQuestionType(g.question_type, g.instructions, questionTypeFilter)
+                            );
+                            if (matchedIdx !== -1) targetGrpIdx = matchedIdx;
+                        }
+                        const targetGrp = secGroups[targetGrpIdx];
+                        if (targetGrp) {
+                            setActiveGroupIndexInPart(targetGrpIdx);
+                            setActiveGroupId(targetGrp.id);
+                            if (targetGrp.questions?.[0]?.question_number) {
+                                setActiveId(targetGrp.questions[0].question_number);
+                            }
                         }
                     }
                     setIsLoadingData(false);
@@ -745,15 +814,31 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
         return activeGroups[clampedIndex] || activeGroups[0];
     }, [activeGroups, activeGroupId, activeGroupIndexInPart]);
 
-    // Global index in allGroups across the entire test
+    useEffect(() => {
+        if (isPartPractice && questionTypeFilter && (!hasDynamicData || useMockFallback)) {
+            const normFilter = (questionTypeFilter || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+            const staticMatch = STATIC_LISTENING_TYPE_RANGES[activePart]?.[normFilter];
+            if (staticMatch) {
+                setActiveGroupIndexInPart(staticMatch.groupIndex);
+                setActiveGroupId(staticMatch.groupId);
+                if (staticMatch.qIds[0]) setActiveId(staticMatch.qIds[0]);
+            }
+        }
+    }, [isPartPractice, questionTypeFilter, hasDynamicData, useMockFallback, activePart]);
+
+    // Global index in allGroups (or scoped to active part in part-practice mode)
+    const scopedNavigationGroups = useMemo(() => {
+        return isPartPractice ? currentPartGroups : allGroups;
+    }, [isPartPractice, currentPartGroups, allGroups]);
+
     const currentGlobalGroupIndex = useMemo(() => {
         if (!activeGroup) return 0;
-        const idx = allGroups.findIndex((g) => g === activeGroup || (g.groupId && g.groupId === activeGroup.groupId));
+        const idx = scopedNavigationGroups.findIndex((g) => g === activeGroup || (g.groupId && g.groupId === activeGroup.groupId));
         return idx !== -1 ? idx : 0;
-    }, [allGroups, activeGroup]);
+    }, [scopedNavigationGroups, activeGroup]);
 
-    const prevGroup = currentGlobalGroupIndex > 0 ? allGroups[currentGlobalGroupIndex - 1] : null;
-    const nextGroup = currentGlobalGroupIndex < allGroups.length - 1 ? allGroups[currentGlobalGroupIndex + 1] : null;
+    const prevGroup = currentGlobalGroupIndex > 0 ? scopedNavigationGroups[currentGlobalGroupIndex - 1] : null;
+    const nextGroup = currentGlobalGroupIndex < scopedNavigationGroups.length - 1 ? scopedNavigationGroups[currentGlobalGroupIndex + 1] : null;
 
     const handleScrollToGroup = (targetGroup: QuestionGroupMeta) => {
         setActivePart(targetGroup.part);
@@ -803,9 +888,16 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
         >
             <div className="max-w-4xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="header-titles">
-                    <span className="text-xs font-bold uppercase tracking-wider text-blue-600 block mb-0.5">
-                        Part {activePart}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 mb-0.5">
+                        <span className="text-xs font-bold uppercase tracking-wider text-blue-600">
+                            Part {activePart}
+                        </span>
+                        {isPartPractice && attemptType === 'question_type' && drillName && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Focus: {drillName}
+                            </span>
+                        )}
+                    </div>
                     <h2 className="text-lg sm:text-xl font-bold text-gray-900 leading-tight">
                         {currentPartTitle}
                     </h2>
@@ -1053,7 +1145,111 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
         if (locked) return;
         setPlaying(false);
         setTestState('evaluating');
-        window.setTimeout(() => {
+        window.setTimeout(async () => {
+            if (isPartPractice) {
+                const staticAnswersAll: Record<number, string> = {
+                    ...LISTENING_PART1_DATA.answers,
+                    ...LISTENING_PART2_DATA.answers,
+                    ...LISTENING_PART3_DATA.answers,
+                    ...LISTENING_PART4_DATA.answers,
+                };
+                const useDynamic = hasDynamicData && !useMockFallback && Object.keys(dynamicAnswersKey).length > 0;
+
+                let targetIds: number[] = dynamicPartIds[activePart] || [];
+                if (attemptType === 'question_type' && questionTypeFilter) {
+                    if (useDynamic && activeSection) {
+                        const matchedIds = activeSection.question_groups
+                            .filter((g) => matchesListeningQuestionType(g.question_type, g.instructions, questionTypeFilter))
+                            .flatMap((g) => g.questions.map((q) => q.question_number))
+                            .filter((n): n is number => typeof n === 'number' && !isNaN(n));
+                        if (matchedIds.length > 0) targetIds = matchedIds;
+                    } else {
+                        const normFilter = (questionTypeFilter || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+                        const staticMatch = STATIC_LISTENING_TYPE_RANGES[activePart]?.[normFilter];
+                        if (staticMatch?.qIds?.length) targetIds = staticMatch.qIds;
+                    }
+                }
+
+                const partAnswers: Record<string, string> = {};
+                const telemetryQuestions: PartPracticeQuestionTelemetry[] = [];
+                let partCorrect = 0;
+
+                targetIds.forEach((qNum) => {
+                    const userAns = String(answers[qNum] ?? '').trim();
+                    partAnswers[String(qNum)] = userAns;
+                    const expected = String((useDynamic ? dynamicAnswersKey[qNum] : staticAnswersAll[qNum]) ?? '').trim();
+                    const qMeta = activeSection?.question_groups
+                        .flatMap((g) => g.questions.map((q) => ({ ...q, qType: g.question_type })))
+                        .find((q) => q.question_number === qNum);
+
+                    const ok = Boolean(userAns && expected && isCorrect(userAns, expected));
+                    if (ok) partCorrect += 1;
+
+                    telemetryQuestions.push({
+                        qNum,
+                        prompt: qMeta?.prompt || `Question ${qNum}`,
+                        type: qMeta?.qType || questionTypeFilter || 'LISTENING',
+                        candidate_answer: userAns,
+                        correct_answer: expected,
+                        is_correct: ok,
+                        is_omitted: !userAns,
+                    });
+                });
+
+                const totalQ = Math.max(1, targetIds.length);
+                const accuracyPct = Math.round((partCorrect / totalQ) * 10000) / 100;
+                const scaledCorrect = Math.round((partCorrect / totalQ) * 40);
+                const computedBand = rawToBand(scaledCorrect);
+                const status: PartPracticeStatus =
+                    accuracyPct >= 80 ? 'TARGET' : accuracyPct >= 65 ? 'GOOD' : accuracyPct >= 50 ? 'DEVELOP' : 'AT_RISK';
+                const rangeStr = targetIds.length > 0
+                    ? (targetIds.length === 1 ? `Q${targetIds[0]}` : `Q${targetIds[0]}–${targetIds[targetIds.length - 1]}`)
+                    : `Part ${activePart}`;
+                const scopedTarget = attemptType === 'question_type' && drillName
+                    ? `${drillName} (${rangeStr})`
+                    : `Part ${activePart} (${rangeStr})`;
+                const seriesLabel = sourceType === 'mock_series' ? `Mock Series ${bookNumber}` : `Cambridge ${bookNumber}`;
+
+                try {
+                    const saved = await recordPartPracticeAttempt({
+                        user_email: candidateEmail,
+                        attempt_type: attemptType || 'part',
+                        module: 'listening',
+                        book_number: Number(bookNumber) || 7,
+                        test_number: Number(testNumber) || 1,
+                        part_number: activePart,
+                        scoped_target: scopedTarget,
+                        exam_title: `${seriesLabel} Test ${testNumber} — Part ${activePart}`,
+                        drill_name: drillName || `Part ${activePart}`,
+                        source_exam: `${seriesLabel} Listening Test ${testNumber}`,
+                        category: category || 'academic',
+                        source_type: sourceType || 'cambridge',
+                        band_score: computedBand,
+                        raw_score: partCorrect,
+                        total_questions: totalQ,
+                        accuracy_percentage: accuracyPct,
+                        time_spent_seconds: Math.max(elapsed, 4),
+                        status,
+                        user_responses: partAnswers,
+                        detailed_results: {
+                            questions: telemetryQuestions,
+                            audio_url: activeAudioUrl,
+                            passage_title: currentPartTitle,
+                        },
+                        metadata: {
+                            ...(questionTypeFilter ? { question_type: questionTypeFilter } : {}),
+                            target_questions: targetIds,
+                        },
+                    });
+                    setLastAttemptId(saved.id);
+                } finally {
+                    setActivePartPracticeContext(null);
+                    setScore(partCorrect);
+                    setTestState('completed');
+                }
+                return;
+            }
+
             let correct = 0;
             if (hasDynamicData && !useMockFallback && Object.keys(dynamicAnswersKey).length > 0) {
                 for (const [qNumStr, expected] of Object.entries(dynamicAnswersKey)) {
@@ -1109,13 +1305,16 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
             supabase.auth.getSession().then(({ data: { session } }) => {
                 const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
                 try {
-                    localStorage.setItem(`listening_attempt_${userPrefix}${genAttemptId}`, JSON.stringify(attemptRecord));
-                    localStorage.setItem(`latest_listening_attempt_${userPrefix}${currentExamId}`, JSON.stringify(attemptRecord));
-                    localStorage.setItem(`latest_listening_attempt_${userPrefix}`, JSON.stringify(attemptRecord));
+                    localStorage.setItem(getWorkspaceScopedStorageKey(`listening_attempt_${userPrefix}${genAttemptId}`), JSON.stringify(attemptRecord));
+                    localStorage.setItem(getWorkspaceScopedStorageKey(`latest_listening_attempt_${userPrefix}${currentExamId}`), JSON.stringify(attemptRecord));
+                    localStorage.setItem(getWorkspaceScopedStorageKey(`latest_listening_attempt_${userPrefix}`), JSON.stringify(attemptRecord));
                 } catch {}
 
+                const wsTag = getActiveWorkspaceTag();
                 const rowToInsert = {
                     ...attemptRecord,
+                    org_id: wsTag.org_id,
+                    workspace_scope: wsTag.workspace_scope,
                     ...(session?.user?.id ? { user_id: session.user.id } : {}),
                 };
                 (supabase as any)

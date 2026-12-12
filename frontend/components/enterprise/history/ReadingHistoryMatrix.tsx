@@ -11,6 +11,7 @@ import {
 } from '../ielts/ieltsShared';
 import IELTSAnalysisView from '../ielts/IELTSAnalysisView';
 import { supabase } from '@/lib/supabaseClient';
+import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 
 export interface ReadingHistoryMatrixProps {
     bookFilter?: number;
@@ -48,11 +49,13 @@ export const ReadingHistoryMatrix: React.FC<ReadingHistoryMatrixProps> = ({ book
 
                 const local = readAttempts(userId);
 
-                const { data: dbAttempts } = await supabase
-                    .from('exam_attempts')
-                    .select('*')
-                    .eq('module', 'reading')
-                    .eq('user_id', userId)
+                const { data: dbAttempts } = await applySupabaseWorkspaceFilter(
+                    supabase
+                        .from('exam_attempts')
+                        .select('*')
+                        .eq('module', 'reading')
+                        .eq('user_id', userId)
+                )
                     .order('created_at', { ascending: false })
                     .limit(50);
 

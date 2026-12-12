@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabaseClient';
+import { getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import {
     buildEssaySegments,
     type AnalysisSegment,
@@ -25,6 +26,20 @@ export interface WritingCriterion {
 export interface WritingRewrite {
     original: string;
     upgraded: string;
+}
+
+export interface TextbookCitation {
+    id?: string;
+    book_title: string;
+    chapter: string;
+    page: number;
+    rule_category: string;
+    criterion_code?: string;
+    rule_title?: string;
+    exact_excerpt: string;
+    bad_example?: string;
+    good_example?: string;
+    matched_reason?: string;
 }
 
 export interface WritingTeacher {
@@ -54,6 +69,7 @@ export interface WritingEvaluationPayload {
     lexicalIndex?: number;
     complexityRatio?: number;
     highYieldCollocations?: string[];
+    textbook_citations?: TextbookCitation[];
     tasks_data?: any;
     evaluation?: any;
     createdAt?: string;
@@ -142,7 +158,8 @@ export const DEFAULT_CRITERION_RUBRICS: Record<string, {
 
 /* ─── Local Storage Cache Helpers ───────────────────────────────────────── */
 
-const getCacheKey = (id: string | number) => `stephen_enterprise_writing_eval_${id}`;
+const getCacheKey = (id: string | number) =>
+    getWorkspaceScopedStorageKey(`stephen_enterprise_writing_eval_${id}`);
 
 export const getCachedEvaluation = (id: string | number): WritingEvaluationPayload | null => {
     try {
@@ -282,6 +299,12 @@ export async function fetchWritingEvaluation(
             teacher: { verified: true, remark: '', audioNote: false },
             tasks_data,
             evaluation,
+            textbook_citations:
+                cachedAttemptObject.textbook_citations
+                || evaluation?.textbook_citations
+                || tasks_data?.task2?.evaluation?.textbook_citations
+                || tasks_data?.task1?.evaluation?.textbook_citations
+                || [],
         };
         setCachedEvaluation(attemptId, payload);
         return payload;
@@ -307,29 +330,7 @@ export async function fetchWritingEvaluation(
         return local;
     }
 
-    // 3. Query Supabase `writing_attempts` table
-    try {
-        const { data: attData, error: attErr } = await (supabase as any)
-            .from('writing_attempts')
-            .select('*')
-            .eq('id', attemptId)
-            .maybeSingle();
-
-        if (!attErr && attData?.evaluation_payload_json) {
-            const parsed = typeof attData.evaluation_payload_json === 'string'
-                ? JSON.parse(attData.evaluation_payload_json)
-                : attData.evaluation_payload_json;
-
-            if (parsed && parsed.criteria) {
-                setCachedEvaluation(attemptId, parsed);
-                return parsed;
-            }
-        }
-    } catch {
-        // Table may not exist or network unavailable
-    }
-
-    // 4. Query Supabase `writing_submissions` table
+    // 3. Query Supabase `writing_submissions` table (primary live table)
     try {
         const { data: subData, error: subErr } = await (supabase as any)
             .from('writing_submissions')
@@ -339,7 +340,7 @@ export async function fetchWritingEvaluation(
 
         if (!subErr && subData) {
             const rawEval = subData.evaluation;
-            if (rawEval && typeof rawEval === 'object' && (rawEval.criteria || rawEval.criteria_scores)) {
+            if (rawEval && typeof rawEval === 'object' && (rawEval.criteria || rawEval.criteria_scores || rawEval.task1 || rawEval.task2)) {
                 // If stored in writing_studio or evaluate format, normalize
                 const normalized = normalizeRawEvaluation(subData, rawEval);
                 setCachedEvaluation(attemptId, normalized);
@@ -411,31 +412,7 @@ export async function saveWritingEvaluation(
     const id = meta?.id || payload.attemptId || `writing-att-${Date.now()}`;
     setCachedEvaluation(id, payload);
 
-    // 1. Persist to `writing_attempts` (if table exists)
-    try {
-        await (supabase as any)
-            .from('writing_attempts')
-            .upsert({
-                id,
-                user_id: meta?.userId || null,
-                user_email: meta?.userEmail || null,
-                title: meta?.title || payload.examTitle,
-                book_number: meta?.bookNumber || payload.bookNumber || null,
-                test_number: meta?.testNumber || payload.testNumber || null,
-                task_type: meta?.taskType || payload.taskType || 'task2',
-                overall_band: payload.overallBand,
-                word_count: payload.wordCount,
-                time_spent_seconds: (payload.timeSpentMinutes || 40) * 60,
-                essay_text: payload.essayText,
-                prompt_text: payload.promptText,
-                evaluation_payload_json: payload,
-                updated_at: new Date().toISOString(),
-            }, { onConflict: 'id' });
-    } catch {
-        // Table might not exist yet
-    }
-
-    // 2. Persist to `writing_submissions` (existing active table)
+    // Persist to `writing_submissions` (live Supabase table)
     try {
         await (supabase as any)
             .from('writing_submissions')
@@ -456,6 +433,52 @@ function normalizeRawEvaluation(submissionRow: any, rawEval: any): WritingEvalua
     const essayText = submissionRow.task2_response || submissionRow.task1_response || '';
     const bookNumber = submissionRow.book_or_set_number ? Number(submissionRow.book_or_set_number) : undefined;
     const testNumber = submissionRow.test_number ? Number(submissionRow.test_number) : 1;
+    const citations: TextbookCitation[] =
+        rawEval.textbook_citations ||
+        rawEval.task2?.textbook_citations ||
+        rawEval.task1?.textbook_citations ||
+        [];
+
+    if (rawEval.task1 || rawEval.task2) {
+        return {
+            attemptId: submissionRow.id,
+            overallBand: band,
+            targetBand: 7.5,
+            examTitle: bookNumber && testNumber ? `Cambridge ${bookNumber} — Test ${testNumber}` : 'Academic Writing Attempt',
+            examDate: new Date(submissionRow.created_at || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+            wordCount: submissionRow.task2_word_count || submissionRow.task1_word_count || (essayText ? essayText.split(/\s+/).length : 0),
+            timeSpentMinutes: 40,
+            promptText: submissionRow.task2_prompt || submissionRow.task1_prompt,
+            essayText,
+            taskType: submissionRow.task2_response ? 'task2' : 'task1',
+            bookNumber,
+            testNumber,
+            criteria: [],
+            segments: essayText ? buildEssaySegments(essayText) : [],
+            rewrites: [],
+            teacher: rawEval.teacher || { verified: true, remark: 'Performance evaluated and persisted.', audioNote: false },
+            textbook_citations: citations,
+            tasks_data: {
+                ...(rawEval.task1 ? {
+                    task1: {
+                        prompt: submissionRow.task1_prompt,
+                        essayText: submissionRow.task1_response || '',
+                        wordCount: submissionRow.task1_word_count || 0,
+                        evaluation: rawEval.task1,
+                    },
+                } : {}),
+                ...(rawEval.task2 ? {
+                    task2: {
+                        prompt: submissionRow.task2_prompt,
+                        essayText: submissionRow.task2_response || '',
+                        wordCount: submissionRow.task2_word_count || 0,
+                        evaluation: rawEval.task2,
+                    },
+                } : {}),
+            },
+            evaluation: rawEval,
+        };
+    }
 
     if (rawEval.criteria && Array.isArray(rawEval.criteria)) {
         return {
@@ -475,17 +498,21 @@ function normalizeRawEvaluation(submissionRow: any, rawEval: any): WritingEvalua
             segments: rawEval.segments || buildEssaySegments(essayText),
             rewrites: rawEval.rewrites || [],
             teacher: rawEval.teacher || { verified: true, remark: 'Performance evaluated and persisted.', audioNote: false },
+            textbook_citations: citations,
         };
     }
 
-    return buildSynthesizedEvaluation({
-        attemptId: submissionRow.id,
-        essayText,
-        promptText: submissionRow.task2_prompt || submissionRow.task1_prompt,
-        overallBand: band,
-        bookNumber,
-        testNumber,
-        taskType: submissionRow.task2_response ? 'task2' : 'task1',
-        wordCount: submissionRow.task2_word_count || submissionRow.task1_word_count,
-    });
+    return {
+        ...buildSynthesizedEvaluation({
+            attemptId: submissionRow.id,
+            essayText,
+            promptText: submissionRow.task2_prompt || submissionRow.task1_prompt,
+            overallBand: band,
+            bookNumber,
+            testNumber,
+            taskType: submissionRow.task2_response ? 'task2' : 'task1',
+            wordCount: submissionRow.task2_word_count || submissionRow.task1_word_count,
+        }),
+        textbook_citations: citations,
+    };
 }

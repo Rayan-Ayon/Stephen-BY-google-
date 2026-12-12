@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import GrammarEvaluationCard from './GrammarEvaluationCard';
+import { API_BASE_URL, WS_BASE_URL } from '@/src/config/api';
+import { getActiveWorkspaceTag, getWorkspaceHeaders } from '@/workspaceContext';
+import { supabase } from '@/lib/supabaseClient';
+import { startPcmAudioCapture, type PcmCaptureHandle } from '@/src/utils/pcmAudioCapture';
 
 interface ProofItem { question: string; user_answer: string; rating: string | number; feedback: string; }
 interface CriteriaBreakdown { score: number; relevance: ProofItem[]; logical_sequencing: ProofItem[]; topic_development: ProofItem[]; }
@@ -22,7 +26,7 @@ type PresetType = 'part1' | 'part2' | 'part3' | 'full_mock';
 type OrbState = 'idle_pulse' | 'listening_ripple' | 'thinking_shimmer' | 'speaking_waveform';
 type DrawerTab = 'quick_start' | 'qna' | 'scoring' | 'about';
 type ChatRole = 'examiner' | 'user';
-type ConnectionStatus = 'disconnected' | 'connecting' | 'connected';
+type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 interface ChatMessage {
     id: number;
@@ -238,12 +242,18 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
 
     // ── WebSocket / Live API state ───────────────────────────────────
     const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
+    const [connectionError, setConnectionError] = useState<string | null>(null);
     const [isSpeaking, setIsSpeaking] = useState(false);
     const [bargeInActive, setBargeInActive] = useState(false);
     const [micError, setMicError] = useState<string | null>(null);
     const [isReconnecting, setIsReconnecting] = useState(false);
+    const [reconnectAttempt, setReconnectAttempt] = useState(0);
     const reconnectAttemptsRef = useRef(0);
     const reconnectTimerRef = useRef<number | null>(null);
+    const connectTimeoutRef = useRef<number | null>(null);
+    const intentionalDisconnectRef = useRef(false);
+    const activeStageRef = useRef<ExamStage>(activeStage);
+    activeStageRef.current = activeStage;
 
     const thinkTimer = useRef<number | null>(null);
     const cueTimer = useRef<number | null>(null);
@@ -255,6 +265,7 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
     const sessionTranscriptRef = useRef('');
     const sessionTurnsRef = useRef<{ role: string; text: string }[]>([]);
     const streamRef = useRef<MediaStream | null>(null);
+    const pcmCaptureRef = useRef<PcmCaptureHandle | null>(null);
     const recordingTimeRef = useRef(0);
 
     const pushExaminer = (text: string, part: 1 | 2 | 3) => {
@@ -287,11 +298,17 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
     };
 
     const playAudioChunk = useCallback((pcmData: ArrayBuffer) => {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+            audioContextRef.current = new AudioCtx({ sampleRate: 24000 });
+            nextPlaybackTimeRef.current = 0;
+        }
         const ctx = audioContextRef.current;
-        if (!ctx) return;
-        if (ctx.state === 'suspended') ctx.resume();
+        if (ctx.state === 'suspended') ctx.resume().catch(() => undefined);
 
-        const int16 = new Int16Array(pcmData);
+        const evenLen = pcmData.byteLength - (pcmData.byteLength % 2);
+        if (evenLen < 2) return;
+        const int16 = new Int16Array(pcmData, 0, evenLen / 2);
         const float32 = new Float32Array(int16.length);
         for (let i = 0; i < int16.length; i++) {
             float32[i] = int16[i] / 32768.0;
@@ -332,66 +349,56 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
         setTimeout(() => setBargeInActive(false), 300);
     }, [isSpeaking]);
 
-    // ── AudioWorklet PCM capture ──────────────────────────────────────
+    const isSpeakingRef = useRef(isSpeaking);
+    isSpeakingRef.current = isSpeaking;
+    const handleBargeInRef = useRef(handleBargeIn);
+    handleBargeInRef.current = handleBargeIn;
+
+    // ── Blob AudioWorklet PCM capture (with ScriptProcessor fallback) ─
     const startAudioCapture = useCallback(async () => {
         try {
-            if (!audioContextRef.current) {
-                audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-                await audioContextRef.current.audioWorklet.addModule('/worklets/pcm-processor.js');
+            if (pcmCaptureRef.current) {
+                pcmCaptureRef.current.cleanup({ closeContext: true });
+                pcmCaptureRef.current = null;
             }
-            if (audioContextRef.current.state === 'suspended') {
-                await audioContextRef.current.resume();
-            }
+            const capture = await startPcmAudioCapture({
+                enableCompressor: true,
+                onAudioChunk: (chunk: ArrayBuffer) => {
+                    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+                        return;
+                    }
 
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    sampleRate: 16000,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
+                    // Barge-in: if Gemini is speaking, stop playback
+                    if (isSpeakingRef.current) {
+                        handleBargeInRef.current();
+                    }
+
+                    wsRef.current.send(chunk);
                 },
             });
-            streamRef.current = stream;
-            const source = audioContextRef.current.createMediaStreamSource(stream);
-            const workletNode = new AudioWorkletNode(audioContextRef.current, 'pcm-processor');
 
-            workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-                if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-                    console.log("Socket is NOT open. Audio chunk dropped.");
-                    return;
-                }
-
-                // Barge-in: if Gemini is speaking, stop playback
-                if (isSpeaking) {
-                    handleBargeIn();
-                }
-
-                console.log("SENDING CHUNK TO BACKEND. Size:", event.data.byteLength);
-                wsRef.current.send(event.data);
-            };
-
-            source.connect(workletNode);
-            // Mute local playback to prevent feedback
-            const muteGain = audioContextRef.current.createGain();
-            muteGain.gain.value = 0;
-            workletNode.connect(muteGain);
-            muteGain.connect(audioContextRef.current.destination);
-
+            pcmCaptureRef.current = capture;
+            streamRef.current = capture.stream;
             setOrbState('listening_ripple');
         } catch (err: any) {
-            console.error('Microphone access denied or AudioWorklet failed:', err);
-            const msg = err?.name === 'NotAllowedError'
+            console.error('Microphone access denied or Audio capture failed:', err);
+            const msg = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError'
                 ? 'Microphone permission denied. Please allow mic access and try again.'
-                : err?.name === 'NotFoundError'
+                : err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError'
                     ? 'No microphone found. Please connect a mic and try again.'
                     : `Mic error: ${err?.message || 'unknown'}`;
             setMicError(msg);
-            setConnectionStatus('disconnected');
+            if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+                setConnectionStatus('error');
+            }
         }
-    }, [isSpeaking, handleBargeIn]);
+    }, []);
 
     const stopAudioCapture = useCallback(() => {
+        if (pcmCaptureRef.current) {
+            pcmCaptureRef.current.cleanup({ closeContext: true });
+            pcmCaptureRef.current = null;
+        }
         if (streamRef.current) {
             streamRef.current.getTracks().forEach((t) => t.stop());
             streamRef.current = null;
@@ -417,7 +424,9 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                 break;
             case 'error':
                 console.error('Session error:', msg.error);
-                setConnectionStatus('disconnected');
+                setConnectionError(msg.error || 'Live speaking session encountered a server error.');
+                setConnectionStatus('error');
+                setIsReconnecting(false);
                 break;
             case 'session_ended':
                 sessionTranscriptRef.current = msg.transcript || '';
@@ -432,34 +441,86 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentPart]);
 
+    // ── Auth token resolution ─────────────────────────────────────────
+    const getAccessToken = useCallback(async (): Promise<string | null> => {
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (session?.access_token) {
+                return session.access_token;
+            }
+        } catch (err) {
+            console.warn('Failed to fetch Supabase session:', err);
+        }
+        return sessionToken || null;
+    }, [sessionToken]);
+
     // ── WebSocket connect ─────────────────────────────────────────────
     const connectToSession = useCallback(async () => {
-        if (!sessionToken) {
-            console.error('No session token available');
+        if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+        }
+        if (connectTimeoutRef.current) {
+            window.clearTimeout(connectTimeoutRef.current);
+            connectTimeoutRef.current = null;
+        }
+
+        const token = await getAccessToken();
+        if (!token) {
+            setIsReconnecting(false);
+            setConnectionStatus('error');
+            setConnectionError('Please sign in to start a live speaking session.');
             return;
         }
+
+        if (wsRef.current) {
+            intentionalDisconnectRef.current = true;
+            try { wsRef.current.close(1000, 'Reconnecting'); } catch (_e) { /* ignore */ }
+            wsRef.current = null;
+        }
+        intentionalDisconnectRef.current = false;
+
         const partNum = activePreset === 'part2' ? 2 : activePreset === 'part3' ? 3 : 1;
         setCurrentPart(partNum);
         setMicError(null);
+        setConnectionError(null);
 
-        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const topicParam = encodeURIComponent(selectedPixelTopic?.label || sessionTopic || '');
-        const wsUrl = `${wsProtocol}//${window.location.host}/api/ielts/ws/speaking-session?token=${sessionToken}&part=${partNum}&topic=${topicParam}`;
+        const wsUrl = `${WS_BASE_URL}/api/ielts/ws/speaking-session?token=${encodeURIComponent(token)}&part=${partNum}&topic=${topicParam}`;
 
-        setConnectionStatus('connecting');
+        setConnectionStatus(reconnectAttemptsRef.current > 0 ? 'reconnecting' : 'connecting');
         const ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         wsRef.current = ws;
 
+        let didTimeout = false;
+        connectTimeoutRef.current = window.setTimeout(() => {
+            if (wsRef.current === ws && ws.readyState === WebSocket.CONNECTING) {
+                didTimeout = true;
+                setIsReconnecting(false);
+                setConnectionStatus('error');
+                setConnectionError('Connection timed out while contacting the speaking server. Please retry.');
+                try { ws.close(4000, 'Connection timeout'); } catch (_e) { /* ignore */ }
+            }
+        }, 12000);
+
         ws.onopen = () => {
+            if (connectTimeoutRef.current) {
+                window.clearTimeout(connectTimeoutRef.current);
+                connectTimeoutRef.current = null;
+            }
+            if (wsRef.current !== ws) return;
             setConnectionStatus('connected');
+            setConnectionError(null);
             setOrbState('idle_pulse');
             reconnectAttemptsRef.current = 0;
+            setReconnectAttempt(0);
             setIsReconnecting(false);
             startAudioCapture();
         };
 
         ws.onmessage = (event: MessageEvent) => {
+            if (wsRef.current !== ws) return;
             if (event.data instanceof ArrayBuffer) {
                 playAudioChunk(event.data);
             } else {
@@ -470,36 +531,91 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
             }
         };
 
-        ws.onclose = () => {
-            setConnectionStatus('disconnected');
+        ws.onclose = (evt: CloseEvent) => {
+            if (connectTimeoutRef.current) {
+                window.clearTimeout(connectTimeoutRef.current);
+                connectTimeoutRef.current = null;
+            }
+            if (wsRef.current !== ws) return;
+            wsRef.current = null;
             stopAudioCapture();
             stopAudioPlayback();
-            // Auto-reconnect with exponential backoff (max 3 attempts)
-            if (reconnectAttemptsRef.current < 3 && activeStage === 'live_speaking') {
+
+            if (didTimeout) return;
+
+            if (intentionalDisconnectRef.current || evt.code === 1000) {
+                setIsReconnecting(false);
+                setConnectionStatus('disconnected');
+                return;
+            }
+
+            if (evt.code === 1008) {
+                setIsReconnecting(false);
+                setConnectionStatus('error');
+                setConnectionError('Authentication failed (code 1008). Please sign in again to continue.');
+                return;
+            }
+
+            if (evt.code === 1011) {
+                setIsReconnecting(false);
+                setConnectionStatus('error');
+                setConnectionError(evt.reason ? `Server error (1011): ${evt.reason}` : 'Speaking server error (1011). Please retry.');
+                return;
+            }
+
+            // Auto-reconnect with exponential backoff (max 3 attempts) on transient network drop
+            const stage = activeStageRef.current;
+            if (reconnectAttemptsRef.current < 3 && (stage === 'live_speaking' || stage === 'cue_card_prep')) {
                 const delay = Math.min(1000 * 2 ** reconnectAttemptsRef.current, 8000);
                 reconnectAttemptsRef.current += 1;
+                setReconnectAttempt(reconnectAttemptsRef.current);
                 setIsReconnecting(true);
-                setConnectionStatus('connecting');
+                setConnectionStatus('reconnecting');
+                setConnectionError(`Connection interrupted (code ${evt.code}). Reconnecting (${reconnectAttemptsRef.current}/3)...`);
                 reconnectTimerRef.current = window.setTimeout(() => {
                     connectToSession();
                 }, delay);
+            } else {
+                setIsReconnecting(false);
+                setConnectionStatus('error');
+                setConnectionError(`Connection closed unexpectedly (code ${evt.code}${evt.reason ? `: ${evt.reason}` : ''}). Please retry to reconnect.`);
             }
         };
 
         ws.onerror = (err) => {
             console.error('WebSocket error:', err);
-            setConnectionStatus('disconnected');
+            if (connectTimeoutRef.current) {
+                window.clearTimeout(connectTimeoutRef.current);
+                connectTimeoutRef.current = null;
+            }
+            if (wsRef.current !== ws) return;
+            if (ws.readyState !== WebSocket.OPEN) {
+                setConnectionError('Unable to reach the speaking server. Please check your connection and retry.');
+            }
         };
-    }, [sessionToken, activePreset, selectedPixelTopic, sessionTopic, activeStage, startAudioCapture, stopAudioCapture, playAudioChunk, handleSessionMessage]);
+    }, [getAccessToken, activePreset, selectedPixelTopic, sessionTopic, startAudioCapture, stopAudioCapture, playAudioChunk, handleSessionMessage]);
 
     const disconnectSession = useCallback(() => {
+        intentionalDisconnectRef.current = true;
+        if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+        }
+        if (connectTimeoutRef.current) {
+            window.clearTimeout(connectTimeoutRef.current);
+            connectTimeoutRef.current = null;
+        }
+        reconnectAttemptsRef.current = 0;
+        setReconnectAttempt(0);
+        setIsReconnecting(false);
         if (wsRef.current) {
-            wsRef.current.close(1000, 'User ended call');
+            try { wsRef.current.close(1000, 'User ended call'); } catch (_e) { /* ignore */ }
             wsRef.current = null;
         }
         stopAudioCapture();
         stopAudioPlayback();
         setConnectionStatus('disconnected');
+        setConnectionError(null);
         setIsSpeaking(false);
     }, [stopAudioCapture]);
 
@@ -542,22 +658,39 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
             setIsEvaluating(true);
             setEvaluationError(null);
             try {
+                const token = await getAccessToken();
+                if (!token) {
+                    throw new Error('Please sign in to evaluate your speaking session.');
+                }
+
                 const questionPrompt = sessionTurnsRef.current
                     .filter((t) => t.role === 'gemini')
                     .map((t) => t.text)
                     .join('\n');
+                const wsTag = getActiveWorkspaceTag();
                 const formData = new FormData();
                 formData.append('transcript', sessionTranscriptRef.current);
                 formData.append('question_prompt', questionPrompt);
                 formData.append('part', String(currentPart));
                 formData.append('topic', sessionTopic);
+                formData.append('workspace_scope', wsTag.workspace_scope);
+                if (wsTag.org_id) {
+                    formData.append('org_id', wsTag.org_id);
+                }
 
-                const response = await fetch('/api/ielts/evaluate-speaking', {
+                const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate-speaking`, {
                     method: 'POST',
+                    headers: {
+                        ...getWorkspaceHeaders(),
+                        Authorization: `Bearer ${token}`,
+                    },
                     body: formData,
                 });
                 if (!response.ok) {
                     const errData = await response.json().catch(() => ({}));
+                    if (response.status === 401) {
+                        throw new Error('Authentication required (401). Please sign in again to evaluate your session.');
+                    }
                     throw new Error(errData.detail || `API returned ${response.status}`);
                 }
                 const result: SpeakingEvaluationResponse = await response.json();
@@ -570,7 +703,7 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                 setIsEvaluating(false);
             }
         }
-    }, [disconnectSession, currentPart, sessionTopic]);
+    }, [disconnectSession, getAccessToken, currentPart, sessionTopic]);
 
     const handleEndCall = () => {
         endSession();
@@ -677,6 +810,7 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
             if (thinkTimer.current) window.clearTimeout(thinkTimer.current);
             if (cueTimer.current) window.clearInterval(cueTimer.current);
             if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+            if (connectTimeoutRef.current) window.clearTimeout(connectTimeoutRef.current);
             if (audioContextRef.current) {
                 audioContextRef.current.close().catch(() => {});
             }
@@ -711,8 +845,24 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                 {/* Center Ambient Canvas */}
                 <div className="flex-1 relative flex flex-col items-center justify-center min-w-0 pb-16">
                     <div className="absolute top-5 left-6 flex items-center gap-2 text-slate-400 text-[12px] font-medium">
-                        <span className={`w-2 h-2 rounded-full ${connectionStatus === 'connected' ? 'bg-emerald-400 animate-pulse' : connectionStatus === 'connecting' ? 'bg-amber-400 animate-pulse' : 'bg-slate-300'}`} />
-                        {connectionStatus === 'connected' ? 'LexiSpeak · Live' : connectionStatus === 'connecting' ? 'Connecting...' : 'LexiSpeak · AI Vocal Engine'}
+                        <span className={`w-2 h-2 rounded-full ${
+                            connectionStatus === 'connected'
+                                ? 'bg-emerald-400 animate-pulse'
+                                : connectionStatus === 'connecting' || connectionStatus === 'reconnecting'
+                                    ? 'bg-amber-400 animate-pulse'
+                                    : connectionStatus === 'error'
+                                        ? 'bg-red-500'
+                                        : 'bg-slate-300'
+                        }`} />
+                        {connectionStatus === 'connected'
+                            ? 'LexiSpeak · Live'
+                            : connectionStatus === 'reconnecting'
+                                ? `Reconnecting (${reconnectAttempt}/3)...`
+                                : connectionStatus === 'connecting'
+                                    ? 'Connecting...'
+                                    : connectionStatus === 'error'
+                                        ? 'LexiSpeak · Connection Issue'
+                                        : 'LexiSpeak · AI Vocal Engine'}
                     </div>
 
                     {/* Connection Status Indicator */}
@@ -722,13 +872,13 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                             Connecting to Mohana...
                         </div>
                     )}
-                    {connectionStatus === 'connected' && isSpeaking && (
+                    {connectionStatus === 'connected' && isSpeaking && !bargeInActive && (
                         <div className="absolute top-5 right-6 flex items-center gap-2 text-sky-500 text-[12px] font-medium">
                             <span className="w-2 h-2 bg-sky-400 rounded-full animate-pulse" />
                             Mohana is speaking...
                         </div>
                     )}
-                    {connectionStatus === 'connected' && !isSpeaking && (
+                    {connectionStatus === 'connected' && !isSpeaking && !bargeInActive && (
                         <div className="absolute top-5 right-6 flex items-center gap-2 text-emerald-500 text-[12px] font-medium">
                             <span className="w-2 h-2 bg-emerald-400 rounded-full" />
                             Listening...
@@ -740,10 +890,40 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                             Interrupted — listening...
                         </div>
                     )}
-                    {isReconnecting && (
+                    {(connectionStatus === 'reconnecting' || isReconnecting) && (
                         <div className="absolute top-5 right-6 flex items-center gap-2 text-amber-500 text-[12px] font-medium">
                             <span className="w-2 h-2 bg-amber-400 rounded-full animate-pulse" />
-                            Reconnecting ({reconnectAttemptsRef.current}/3)...
+                            Reconnecting ({reconnectAttempt}/3)...
+                        </div>
+                    )}
+                    {connectionStatus === 'error' && (
+                        <div className="absolute top-5 right-6 flex items-center gap-2 text-red-500 text-[12px] font-medium">
+                            <span className="w-2 h-2 bg-red-500 rounded-full" />
+                            Connection Error
+                        </div>
+                    )}
+                    {connectionError && connectionStatus === 'error' && (
+                        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-50 bg-red-50 border border-red-200 rounded-2xl px-6 py-4 shadow-lg max-w-[440px] text-center">
+                            <p className="text-[13px] text-red-600 font-medium mb-3">{connectionError}</p>
+                            <div className="flex items-center justify-center gap-2">
+                                <button
+                                    onClick={() => {
+                                        reconnectAttemptsRef.current = 0;
+                                        setReconnectAttempt(0);
+                                        setConnectionError(null);
+                                        connectToSession();
+                                    }}
+                                    className="px-4 py-2 bg-red-500 text-white text-[12px] font-semibold rounded-xl hover:bg-red-600 transition-all"
+                                >
+                                    Retry Connection
+                                </button>
+                                <button
+                                    onClick={() => setConnectionError(null)}
+                                    className="px-3 py-2 bg-white border border-red-200 text-red-600 text-[12px] font-medium rounded-xl hover:bg-red-50 transition-all"
+                                >
+                                    Dismiss
+                                </button>
+                            </div>
                         </div>
                     )}
                     {micError && (
@@ -790,13 +970,18 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                                             ))}
                                         </div>
                                     </>
+                                ) : evaluationError ? (
+                                    <>
+                                        <p className="text-2xl font-bold text-red-600 mb-2">Evaluation Unavailable</p>
+                                        <p className="text-[13px] text-slate-600 mb-6">{evaluationError}</p>
+                                    </>
                                 ) : (
                                     <>
                                         <p className="text-4xl font-bold text-slate-800 mb-1">No Data</p>
                                         <p className="text-[13px] text-slate-500 mb-6">Complete a speaking session to see your score.</p>
                                     </>
                                 )}
-                                <button onClick={() => { setActiveStage('preset_setup'); setActivePreset('part2'); setSessionEvaluation(null); evaluationsRef.current = []; }} className="mt-6 w-full py-3 rounded-xl bg-[#00898A] text-white text-[13px] font-semibold hover:bg-[#007074] transition-colors shadow-md">
+                                <button onClick={() => { setActiveStage('preset_setup'); setActivePreset('part2'); setSessionEvaluation(null); setEvaluationError(null); setConnectionError(null); setConnectionStatus('disconnected'); evaluationsRef.current = []; }} className="mt-6 w-full py-3 rounded-xl bg-[#00898A] text-white text-[13px] font-semibold hover:bg-[#007074] transition-colors shadow-md">
                                     Start New Session
                                 </button>
                             </div>
@@ -828,7 +1013,17 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                             <div className="w-full bg-white border border-slate-200 rounded-2xl p-5 shadow-[0_2px_10px_rgb(0,0,0,0.02)] min-h-[100px]">
                                 <div className="flex items-center justify-between mb-3">
                                     <span className="text-[11px] uppercase tracking-widest text-slate-400 font-semibold">Transcript</span>
-                                    <span className="text-[11px] text-slate-400">{connectionStatus === 'connected' ? 'Live' : 'Offline'}</span>
+                                    <span className="text-[11px] text-slate-400">
+                                        {connectionStatus === 'connected'
+                                            ? 'Live'
+                                            : connectionStatus === 'connecting'
+                                                ? 'Connecting'
+                                                : connectionStatus === 'reconnecting'
+                                                    ? 'Reconnecting'
+                                                    : connectionStatus === 'error'
+                                                        ? 'Error'
+                                                        : 'Offline'}
+                                    </span>
                                 </div>
                                 <div className="space-y-3 text-left">
                                     {activeStage === 'cue_card_prep' ? (
@@ -887,6 +1082,35 @@ const LexiSpeakStudio: React.FC<{ onTimer?: (s: number) => void; onActiveChange?
                                     Connecting...
                                 </div>
                             </div>
+                        )}
+                        {connectionStatus === 'reconnecting' && (
+                            <div className="flex items-center gap-3">
+                                <div className="px-6 py-3.5 rounded-[20px] font-medium text-[14px] text-amber-700 bg-amber-50 border border-amber-200">
+                                    <div className="flex items-center gap-2">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
+                                        Reconnecting ({reconnectAttempt}/3)...
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={handleEndCall}
+                                    className="px-5 py-3.5 rounded-[20px] font-medium text-[14px] text-red-600 border border-red-200 bg-white hover:bg-red-50 transition-all"
+                                >
+                                    Cancel
+                                </button>
+                            </div>
+                        )}
+                        {connectionStatus === 'error' && activeStage !== 'evaluation_summary' && (
+                            <button
+                                onClick={() => {
+                                    reconnectAttemptsRef.current = 0;
+                                    setReconnectAttempt(0);
+                                    setConnectionError(null);
+                                    connectToSession();
+                                }}
+                                className="px-8 py-3.5 rounded-[20px] font-medium text-[14px] text-white shadow-[0_4px_20px_rgb(0,0,0,0.08)] transition-all bg-gradient-to-b from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 hover:scale-[1.02]"
+                            >
+                                Reconnect Call
+                            </button>
                         )}
                         {connectionStatus === 'connected' && (
                             <button

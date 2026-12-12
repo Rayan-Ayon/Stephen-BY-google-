@@ -2,18 +2,17 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Tuple
-from sqlalchemy import select, delete, desc
-from sqlalchemy.ext.asyncio import AsyncSession
 from google import genai
 from google.genai import types
 
 from app.core.config import GEMINI_MODEL
-from app.db.models import IELTSAdvisorConversation
 from app.schemas.chatbot import ChatMessage
 from app.services.llm_service import get_client
 from app.services.ai_client import get_ai_response
+from app.services.org_quota_service import apply_workspace_filter
+from app.services.supabase_service import get_supabase
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +105,15 @@ def format_writing_for_prompt(writing_list: List[dict], rewrites_list: List[dict
             wid = w.get("id", "unknown")
             band = w.get("overall_band", "N/A")
             task = w.get("module_type") or w.get("task_type", "Writing Task")
-            essay = w.get("essay_text") or w.get("user_essay") or ""
+            essay = (
+                w.get("essay_text")
+                or w.get("user_essay")
+                or w.get("task2_response")
+                or w.get("task_2_response")
+                or w.get("task1_response")
+                or w.get("task_1_response")
+                or ""
+            )
             lines.append(f"- Submission [ID: {wid}] ({task}, Band: {band}): \"{essay[:200]}...\"")
     if rewrites_list:
         lines.append("AI Rewriter Studio History:")
@@ -143,63 +150,87 @@ def format_drills_for_prompt(part_practice_list: List[dict], mock_tests_list: Li
     return "\n".join(lines) if lines else "No recent drills or mock tests recorded."
 
 
-def _fetch_student_memory(user_email: str) -> dict:
-    if not user_email:
+def _fetch_student_memory(
+    user_email: str,
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
+) -> dict:
+    if not user_email and not user_id:
         return {}
     try:
         from app.services.supabase_service import get_supabase
+        from app.services.org_quota_service import apply_workspace_filter
         db = get_supabase()
+
+        def _query_table(table: str, cols: str, limit: int):
+            if user_id:
+                q = db.table(table).select(cols).eq("user_id", user_id)
+                q = apply_workspace_filter(q, workspace_scope, org_id)
+                res = q.order("created_at", desc=True).limit(limit).execute()
+                if res.data:
+                    return res.data
+            if user_email:
+                q = db.table(table).select(cols).eq("user_email", user_email)
+                q = apply_workspace_filter(q, workspace_scope, org_id)
+                res = q.order("created_at", desc=True).limit(limit).execute()
+                return res.data or []
+            return []
 
         mocks = []
         try:
-            res = db.table("exam_attempts").select(
-                "id, module, band_score, correct_count, total_questions, time_spent_seconds, title, answers_payload, created_at, user_id"
-            ).eq("user_email", user_email).order("created_at", desc=True).limit(5).execute()
-            mocks = res.data or []
+            mocks = _query_table(
+                "exam_attempts",
+                "id, module, band_score, correct_count, total_questions, time_spent_seconds, title, answers_payload, created_at, user_id",
+                5,
+            )
         except Exception as e:
             logger.warning(f"Error fetching mocks for chatbot: {e}")
 
-        user_id = None
-        if mocks and mocks[0].get("user_id"):
-            user_id = mocks[0].get("user_id")
+        resolved_user_id = user_id
+        if not resolved_user_id and mocks and mocks[0].get("user_id"):
+            resolved_user_id = mocks[0].get("user_id")
 
         drills = []
         try:
-            res = db.table("part_practice_attempts").select(
-                "id, module, part_number, scoped_target, exam_title, band_score, user_responses, detailed_results, created_at, user_id"
-            ).eq("user_email", user_email).order("created_at", desc=True).limit(5).execute()
-            drills = res.data or []
-            if not user_id and drills and drills[0].get("user_id"):
-                user_id = drills[0].get("user_id")
+            drills = _query_table(
+                "part_practice_attempts",
+                "id, module, part_number, scoped_target, exam_title, band_score, user_responses, detailed_results, created_at, user_id",
+                5,
+            )
+            if not resolved_user_id and drills and drills[0].get("user_id"):
+                resolved_user_id = drills[0].get("user_id")
         except Exception as e:
             logger.warning(f"Error fetching drills for chatbot: {e}")
 
         writing = []
         try:
-            res = db.table("writing_submissions").select("*").eq("user_email", user_email).order("created_at", desc=True).limit(3).execute()
-            writing = res.data or []
-            if not user_id and writing and writing[0].get("user_id"):
-                user_id = writing[0].get("user_id")
+            writing = _query_table("writing_submissions", "*", 3)
+            if not resolved_user_id and writing and writing[0].get("user_id"):
+                resolved_user_id = writing[0].get("user_id")
         except Exception as e:
             logger.warning(f"Error fetching writing for chatbot: {e}")
 
         speaking = []
         try:
-            res = db.table("speaking_submissions").select(
-                "id, overall_band, fluency_score, lexical_score, grammar_score, pronunciation_score, transcript, raw_json_feedback, created_at, user_id"
-            ).eq("user_email", user_email).order("created_at", desc=True).limit(5).execute()
-            speaking = res.data or []
-            if not user_id and speaking and speaking[0].get("user_id"):
-                user_id = speaking[0].get("user_id")
+            speaking = _query_table(
+                "speaking_submissions",
+                "id, overall_band, fluency_score, lexical_score, grammar_score, pronunciation_score, transcript, raw_json_feedback, created_at, user_id",
+                5,
+            )
+            if not resolved_user_id and speaking and speaking[0].get("user_id"):
+                resolved_user_id = speaking[0].get("user_id")
         except Exception as e:
             logger.warning(f"Error fetching speaking for chatbot: {e}")
 
         rewrites = []
-        if user_id:
+        if resolved_user_id:
             try:
-                res = db.table("rewriter_history").select(
+                rq = db.table("rewriter_history").select(
                     "id, task_type, target_band, original_text, rewritten_text, criteria_scores, created_at"
-                ).eq("user_id", user_id).order("created_at", desc=True).limit(5).execute()
+                ).eq("user_id", resolved_user_id)
+                rq = apply_workspace_filter(rq, workspace_scope, org_id)
+                res = rq.order("created_at", desc=True).limit(5).execute()
                 rewrites = res.data or []
             except Exception as e:
                 logger.warning(f"Error fetching rewriter history for chatbot: {e}")
@@ -308,49 +339,104 @@ async def generate_advisor_response(
     return STANDARD_REFUSAL
 
 
+def _matches_owner(row: dict, user_id: Optional[str], user_email: str) -> bool:
+    row_uid = str(row.get("user_id") or "").strip()
+    row_email = str(row.get("user_email") or "").strip().lower()
+    if user_id and row_uid and row_uid == str(user_id):
+        return True
+    if user_email and row_email and row_email == user_email.strip().lower():
+        return True
+    return False
+
+
+def _matches_workspace(row: dict, norm_scope: str, norm_org_id: Optional[str]) -> bool:
+    row_org = str(row.get("org_id") or "").strip() or None
+    row_scope = str(row.get("workspace_scope") or ("enterprise" if row_org else "personal")).strip().lower()
+    if norm_scope == "enterprise" and norm_org_id:
+        return row_scope == "enterprise" and row_org == norm_org_id
+    return row_org is None and row_scope != "enterprise"
+
+
+def _fetch_scoped_conversation_rows(
+    db_client,
+    user_id: Optional[str],
+    user_email: str,
+    norm_scope: str,
+    norm_org_id: Optional[str],
+) -> List[dict]:
+    rows_by_conv: dict[str, dict] = {}
+    if user_id:
+        q = apply_workspace_filter(
+            db_client.table("ielts_advisor_conversations").select("*").eq("user_id", user_id),
+            norm_scope,
+            norm_org_id,
+        )
+        res = q.order("updated_at", desc=True).limit(100).execute()
+        for r in (res.data or []):
+            rows_by_conv[str(r.get("conversation_id"))] = r
+    if user_email:
+        q_em = apply_workspace_filter(
+            db_client.table("ielts_advisor_conversations").select("*").ilike("user_email", user_email.strip()),
+            norm_scope,
+            norm_org_id,
+        )
+        res_em = q_em.order("updated_at", desc=True).limit(100).execute()
+        for r in (res_em.data or []):
+            cid = str(r.get("conversation_id"))
+            if cid not in rows_by_conv:
+                rows_by_conv[cid] = r
+
+    rows = list(rows_by_conv.values())
+    rows.sort(key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""), reverse=True)
+    return rows
+
+
 async def process_chat(
-    db: AsyncSession,
     message: str,
     conversation_id: Optional[str] = None,
     history: Optional[List[ChatMessage]] = None,
     user_email: Optional[str] = "",
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
 ) -> Tuple[str, str, str, str]:
     """
-    Process user message, generate advisor response, and persist into database.
+    Process user message, generate advisor response, and persist directly in Supabase `public.ielts_advisor_conversations`.
     Returns: (response_text, final_conversation_id, conversation_title, timestamp_iso)
     """
+    db_client = get_supabase()
     conv_id = conversation_id or f"conv_{uuid.uuid4().hex[:12]}"
-    now_iso = datetime.utcnow().isoformat()
+    now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    norm_scope = "enterprise" if (workspace_scope == "enterprise" and org_id) else "personal"
+    norm_org_id = org_id if norm_scope == "enterprise" else None
+    clean_email = (user_email or "").strip()
 
-    # Load or initialize conversation in DB
-    query = select(IELTSAdvisorConversation).where(
-        IELTSAdvisorConversation.conversation_id == conv_id
+    existing_res = (
+        db_client.table("ielts_advisor_conversations")
+        .select("*")
+        .eq("conversation_id", conv_id)
+        .limit(1)
+        .execute()
     )
-    result = await db.execute(query)
-    conv_record = result.scalars().first()
+    conv_record = existing_res.data[0] if existing_res.data else None
 
     messages_list: List[dict] = []
     title = ""
 
     if conv_record:
+        if not _matches_owner(conv_record, user_id, clean_email):
+            raise PermissionError("Not authorized to access this conversation")
+        if not _matches_workspace(conv_record, norm_scope, norm_org_id):
+            raise PermissionError("Conversation belongs to a different workspace")
         try:
-            messages_list = json.loads(conv_record.messages_json or "[]")
+            messages_list = json.loads(conv_record.get("messages_json") or "[]")
         except Exception:
             messages_list = []
-        title = conv_record.title
+        title = str(conv_record.get("title") or "Conversation")
     else:
-        # Title derived from first query
         trimmed = message.strip()
         title = trimmed[:40] + "..." if len(trimmed) > 40 else trimmed
-        conv_record = IELTSAdvisorConversation(
-            conversation_id=conv_id,
-            user_email=user_email or "",
-            title=title,
-            messages_json="[]",
-        )
-        db.add(conv_record)
 
-    # Reconstruct history if client didn't supply it
     if not history and messages_list:
         reconstructed: List[ChatMessage] = []
         for m in messages_list:
@@ -364,22 +450,24 @@ async def process_chat(
             )
         history = reconstructed
 
-    # Fetch unified student diagnostic telemetry if authenticated
     student_memory_prompt = None
-    if user_email:
+    if clean_email or user_id:
         try:
-            summary = _fetch_student_memory(user_email)
+            summary = _fetch_student_memory(
+                clean_email,
+                user_id=user_id,
+                workspace_scope=norm_scope,
+                org_id=norm_org_id,
+            )
             if summary:
                 student_memory_prompt = _build_student_memory_prompt(summary)
         except Exception as mem_err:
             logger.warning(f"Failed to build student memory prompt: {mem_err}")
 
-    # Generate AI response
     response_text = await generate_advisor_response(
         message, history, student_memory_prompt=student_memory_prompt
     )
 
-    # Append user & model messages to persistence record
     user_entry = {
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "role": "user",
@@ -390,103 +478,153 @@ async def process_chat(
         "id": f"msg_{uuid.uuid4().hex[:8]}",
         "role": "model",
         "content": response_text,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
     }
     messages_list.append(user_entry)
     messages_list.append(model_entry)
+    updated_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    payload_json = json.dumps(messages_list)
 
-    conv_record.messages_json = json.dumps(messages_list)
-    conv_record.updated_at = datetime.utcnow()
-    if user_email and not conv_record.user_email:
-        conv_record.user_email = user_email
+    if conv_record:
+        upd = {
+            "messages_json": payload_json,
+            "updated_at": updated_iso,
+        }
+        if user_id and not conv_record.get("user_id"):
+            upd["user_id"] = user_id
+        if clean_email and not conv_record.get("user_email"):
+            upd["user_email"] = clean_email
+        db_client.table("ielts_advisor_conversations").update(upd).eq("conversation_id", conv_id).execute()
+    else:
+        db_client.table("ielts_advisor_conversations").insert({
+            "conversation_id": conv_id,
+            "user_id": user_id,
+            "user_email": clean_email,
+            "org_id": norm_org_id,
+            "workspace_scope": norm_scope,
+            "title": title,
+            "messages_json": payload_json,
+            "created_at": now_iso,
+            "updated_at": updated_iso,
+        }).execute()
 
-    await db.commit()
-    await db.refresh(conv_record)
-
-    return response_text, conv_id, conv_record.title, now_iso
+    return response_text, conv_id, title, now_iso
 
 
 async def get_user_conversations(
-    db: AsyncSession,
     user_email: str,
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
 ) -> List[dict]:
-    """Retrieve all conversations for the user sorted by updated_at descending."""
-    query = (
-        select(IELTSAdvisorConversation)
-        .where(IELTSAdvisorConversation.user_email == user_email)
-        .order_by(desc(IELTSAdvisorConversation.updated_at))
-    )
-    result = await db.execute(query)
-    rows = result.scalars().all()
+    """Retrieve all conversations for the user in the active workspace from Supabase."""
+    db_client = get_supabase()
+    norm_scope = "enterprise" if (workspace_scope == "enterprise" and org_id) else "personal"
+    norm_org_id = org_id if norm_scope == "enterprise" else None
+    rows = _fetch_scoped_conversation_rows(db_client, user_id, user_email, norm_scope, norm_org_id)
 
     summaries = []
     for r in rows:
         msgs = []
         try:
-            msgs = json.loads(r.messages_json or "[]")
+            msgs = json.loads(r.get("messages_json") or "[]")
         except Exception:
             msgs = []
         last_msg = msgs[-1]["content"] if msgs else ""
         summaries.append({
-            "conversation_id": r.conversation_id,
-            "title": r.title,
+            "conversation_id": r.get("conversation_id"),
+            "title": r.get("title") or "Conversation",
             "message_count": len(msgs),
-            "created_at": r.created_at.isoformat() if r.created_at else "",
-            "updated_at": r.updated_at.isoformat() if r.updated_at else "",
+            "created_at": str(r.get("created_at") or ""),
+            "updated_at": str(r.get("updated_at") or ""),
             "last_message": last_msg[:80] + "..." if len(last_msg) > 80 else last_msg,
         })
     return summaries
 
 
 async def get_conversation_details(
-    db: AsyncSession,
     conversation_id: str,
+    user_email: str,
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """Retrieve a full conversation with all messages."""
-    query = select(IELTSAdvisorConversation).where(
-        IELTSAdvisorConversation.conversation_id == conversation_id
+    """Retrieve a full conversation with all messages from Supabase, scoped to user & workspace."""
+    db_client = get_supabase()
+    norm_scope = "enterprise" if (workspace_scope == "enterprise" and org_id) else "personal"
+    norm_org_id = org_id if norm_scope == "enterprise" else None
+
+    res = (
+        db_client.table("ielts_advisor_conversations")
+        .select("*")
+        .eq("conversation_id", conversation_id)
+        .limit(1)
+        .execute()
     )
-    result = await db.execute(query)
-    record = result.scalars().first()
+    record = res.data[0] if res.data else None
     if not record:
+        return None
+    if not _matches_owner(record, user_id, user_email) or not _matches_workspace(record, norm_scope, norm_org_id):
         return None
 
     msgs = []
     try:
-        msgs = json.loads(record.messages_json or "[]")
+        msgs = json.loads(record.get("messages_json") or "[]")
     except Exception:
         msgs = []
 
     return {
-        "conversation_id": record.conversation_id,
-        "title": record.title,
+        "conversation_id": record.get("conversation_id"),
+        "title": record.get("title") or "Conversation",
         "messages": msgs,
-        "created_at": record.created_at.isoformat() if record.created_at else "",
-        "updated_at": record.updated_at.isoformat() if record.updated_at else "",
+        "created_at": str(record.get("created_at") or ""),
+        "updated_at": str(record.get("updated_at") or ""),
     }
 
 
 async def delete_conversation(
-    db: AsyncSession,
     conversation_id: str,
+    user_email: str,
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
 ) -> bool:
-    """Delete a conversation by ID."""
-    stmt = delete(IELTSAdvisorConversation).where(
-        IELTSAdvisorConversation.conversation_id == conversation_id
+    """Delete a conversation by ID in Supabase, scoped to owning user & workspace."""
+    db_client = get_supabase()
+    norm_scope = "enterprise" if (workspace_scope == "enterprise" and org_id) else "personal"
+    norm_org_id = org_id if norm_scope == "enterprise" else None
+
+    res = (
+        db_client.table("ielts_advisor_conversations")
+        .select("*")
+        .eq("conversation_id", conversation_id)
+        .limit(1)
+        .execute()
     )
-    result = await db.execute(stmt)
-    await db.commit()
-    return result.rowcount > 0
+    record = res.data[0] if res.data else None
+    if not record or not _matches_owner(record, user_id, user_email) or not _matches_workspace(record, norm_scope, norm_org_id):
+        return False
+
+    db_client.table("ielts_advisor_conversations").delete().eq("conversation_id", conversation_id).execute()
+    return True
 
 
 async def clear_all_conversations(
-    db: AsyncSession,
     user_email: str,
+    user_id: Optional[str] = None,
+    workspace_scope: str = "personal",
+    org_id: Optional[str] = None,
 ) -> int:
-    """Clear all conversations for a user."""
-    stmt = delete(IELTSAdvisorConversation).where(
-        IELTSAdvisorConversation.user_email == user_email
-    )
-    result = await db.execute(stmt)
-    await db.commit()
-    return result.rowcount
+    """Clear all conversations in Supabase for a user within the active workspace."""
+    if not user_email and not user_id:
+        return 0
+    db_client = get_supabase()
+    norm_scope = "enterprise" if (workspace_scope == "enterprise" and org_id) else "personal"
+    norm_org_id = org_id if norm_scope == "enterprise" else None
+
+    rows = _fetch_scoped_conversation_rows(db_client, user_id, user_email, norm_scope, norm_org_id)
+    conv_ids = [str(r["conversation_id"]) for r in rows if r.get("conversation_id")]
+    if not conv_ids:
+        return 0
+    db_client.table("ielts_advisor_conversations").delete().in_("conversation_id", conv_ids).execute()
+    return len(conv_ids)

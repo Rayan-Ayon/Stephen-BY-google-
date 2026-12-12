@@ -24,11 +24,19 @@ const TypeBadge: React.FC<{ type: Workspace['type'] }> = ({ type }) => {
 };
 
 const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded }) => {
-    const { activeWorkspace, workspaces, setActiveWorkspace, joinWorkspace } = useWorkspace();
+    const {
+        activeWorkspace,
+        workspaces,
+        setActiveWorkspace,
+        requestJoinWorkspace,
+    } = useWorkspace();
     const [open, setOpen] = useState(false);
     const [joining, setJoining] = useState(false);
     const [code, setCode] = useState('');
+    const [note, setNote] = useState('');
+    const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [successMsg, setSuccessMsg] = useState<string | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -50,16 +58,25 @@ const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded
         };
     }, []);
 
-    const handleJoin = () => {
-        const err = joinWorkspace(code);
-        if (err) {
-            setError(err);
-        } else {
-            setError(null);
-            setCode('');
-            setJoining(false);
-            setOpen(false);
+    const handleRequestJoin = async () => {
+        setError(null);
+        setSuccessMsg(null);
+        if (!code.trim()) {
+            setError('Enter a valid space code.');
+            return;
         }
+        setSubmitting(true);
+        const result = await requestJoinWorkspace(code, note);
+        setSubmitting(false);
+        if (!result.ok) {
+            setError(result.error || 'Unable to send join request.');
+            return;
+        }
+        setCode('');
+        setNote('');
+        setSuccessMsg(
+            `Request sent to ${result.orgName || 'the institute'}. You'll be notified once approved.`
+        );
     };
 
     const enterpriseWorkspaces = workspaces.filter(ws => ws.type === 'enterprise');
@@ -93,7 +110,7 @@ const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded
 
             {open && (
                 <div
-                    className={`absolute ${popoverPosition} w-64 z-50 rounded-xl bg-[#0a0a0a] border border-neutral-800 shadow-2xl overflow-hidden`}
+                    className={`absolute ${popoverPosition} w-72 z-50 rounded-xl bg-[#0a0a0a] border border-neutral-800 shadow-2xl overflow-hidden`}
                 >
                     <div className="px-3 pt-3 pb-1">
                         <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">
@@ -148,6 +165,9 @@ const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded
                                 >
                                     <span className="flex-1 text-left truncate">
                                         <span className="block text-[13px] text-neutral-200 truncate">{ws.name}</span>
+                                        {ws.batchName && (
+                                            <span className="block text-[10px] text-neutral-500 truncate">{ws.batchName}</span>
+                                        )}
                                     </span>
                                     <TypeBadge type="enterprise" />
                                     {activeWorkspace.id === ws.id && (
@@ -170,26 +190,42 @@ const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded
                                     onChange={e => {
                                         setCode(e.target.value);
                                         setError(null);
+                                        setSuccessMsg(null);
                                     }}
-                                    onKeyDown={e => {
-                                        if (e.key === 'Enter') handleJoin();
+                                    placeholder="e.g. STPH-A1B2C3-2026"
+                                    className="w-full mb-2 px-2.5 py-1.5 rounded-lg bg-[#121212] border border-neutral-800 text-xs text-neutral-200 placeholder:text-neutral-600 outline-none focus:border-amber-500/40 font-mono"
+                                />
+                                <textarea
+                                    rows={2}
+                                    value={note}
+                                    onChange={e => {
+                                        setNote(e.target.value);
+                                        setError(null);
                                     }}
-                                    placeholder="e.g. FARMGATE-2026"
-                                    className="w-full mb-2 px-2.5 py-1.5 rounded-lg bg-[#121212] border border-neutral-800 text-xs text-neutral-200 placeholder:text-neutral-600 outline-none focus:border-amber-500/40"
+                                    placeholder="Short note for the institute (your name, batch, roll...)"
+                                    className="w-full mb-2 px-2.5 py-1.5 rounded-lg bg-[#121212] border border-neutral-800 text-xs text-neutral-200 placeholder:text-neutral-600 outline-none focus:border-amber-500/40 resize-none"
                                 />
                                 {error && <p className="mb-2 text-xs text-red-400">{error}</p>}
+                                {successMsg && (
+                                    <p className="mb-2 text-xs text-emerald-400 leading-snug">{successMsg}</p>
+                                )}
                                 <div className="flex gap-2">
                                     <button
-                                        onClick={handleJoin}
-                                        className="flex-1 px-2 py-1.5 rounded-lg bg-white text-black text-xs font-semibold transition-colors hover:bg-neutral-200"
+                                        type="button"
+                                        disabled={submitting}
+                                        onClick={handleRequestJoin}
+                                        className="flex-1 px-2 py-1.5 rounded-lg bg-white text-black text-xs font-semibold transition-colors hover:bg-neutral-200 disabled:opacity-50"
                                     >
-                                        Join
+                                        {submitting ? 'Sending...' : 'Request to Join'}
                                     </button>
                                     <button
+                                        type="button"
                                         onClick={() => {
                                             setJoining(false);
                                             setError(null);
+                                            setSuccessMsg(null);
                                             setCode('');
+                                            setNote('');
                                         }}
                                         className="px-2 py-1.5 rounded-lg border border-neutral-800 text-xs text-neutral-400 transition-colors hover:bg-neutral-800/40"
                                     >
@@ -199,7 +235,12 @@ const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({ theme, isExpanded
                             </div>
                         ) : (
                             <button
-                                onClick={() => setJoining(true)}
+                                type="button"
+                                onClick={() => {
+                                    setJoining(true);
+                                    setError(null);
+                                    setSuccessMsg(null);
+                                }}
                                 className="flex items-center gap-2 w-full px-2 py-2 rounded-lg text-[13px] text-neutral-300 transition-colors hover:bg-neutral-800/40"
                             >
                                 <PlusIcon className="w-4 h-4 text-neutral-500" />

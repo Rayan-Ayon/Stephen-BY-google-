@@ -1,9 +1,9 @@
 import logging
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import List, Optional, Tuple
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
-from app.db.session import get_db
+from app.core.auth import AuthUser, get_current_user
+from app.core.rate_limit import rate_limit_ai
 from app.schemas.chatbot import (
     ChatRequest,
     ChatResponse,
@@ -18,20 +18,44 @@ from app.services.chatbot_service import (
     clear_all_conversations,
     STANDARD_REFUSAL,
 )
+from app.services.org_quota_service import enforce_and_consume_org_ai_credit, resolve_workspace_scope
+from app.services.supabase_service import get_supabase
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chatbot", tags=["chatbot"])
 
 
-@router.post("/chat", response_model=ChatResponse)
+def _resolve_user_email(user: AuthUser) -> str:
+    return (user.email or user.user_id).strip()
+
+
+def _resolve_chatbot_workspace(
+    user: AuthUser,
+    workspace_scope: Optional[str],
+    org_id: Optional[str],
+    x_workspace_scope: Optional[str],
+    x_org_id: Optional[str],
+) -> Tuple[str, Optional[str]]:
+    return resolve_workspace_scope(
+        get_supabase(),
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=workspace_scope or x_workspace_scope,
+        org_id=org_id or x_org_id,
+    )
+
+
+@router.post("/chat", response_model=ChatResponse, dependencies=[Depends(rate_limit_ai("chatbot_chat", limit=30, window_seconds=60))])
 async def chat_endpoint(
     req: ChatRequest,
-    db: AsyncSession = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
     """
     Handle a user message with the Official IELTS & Study Abroad AI Advisor.
-    Enforces strict topic guardrails and tracks conversation history.
+    Enforces strict topic guardrails and tracks conversation history in Supabase.
     """
     if not req.message or not req.message.strip():
         raise HTTPException(
@@ -39,13 +63,26 @@ async def chat_endpoint(
             detail="Message cannot be empty",
         )
 
+    user_email = _resolve_user_email(user)
+    db = get_supabase()
+    scope, resolved_org_id = enforce_and_consume_org_ai_credit(
+        db,
+        user_id=user.user_id,
+        user_email=user.email,
+        workspace_scope=req.workspace_scope or x_workspace_scope,
+        org_id=req.org_id or x_org_id,
+        amount=1,
+    )
+
     try:
         response_text, conv_id, title, timestamp = await process_chat(
-            db=db,
             message=req.message,
             conversation_id=req.conversation_id,
             history=req.history,
-            user_email=req.user_email or "",
+            user_email=user_email,
+            user_id=user.user_id,
+            workspace_scope=scope,
+            org_id=resolved_org_id,
         )
 
         is_off_topic = STANDARD_REFUSAL in response_text
@@ -57,22 +94,44 @@ async def chat_endpoint(
             timestamp=timestamp,
             is_off_topic=is_off_topic,
         )
+    except HTTPException:
+        raise
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to access this conversation",
+        )
     except Exception as e:
         logger.error(f"Chatbot endpoint error: {e}", exc_info=True)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate AI advisor response: {str(e)}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "AI_SERVICE_UNAVAILABLE",
+                "detail": "AI Advisor is temporarily unavailable. Please retry.",
+            },
         )
 
 
 @router.get("/conversations", response_model=List[ConversationSummary])
 async def list_conversations(
-    user_email: str = Query("", description="User email to filter conversations"),
-    db: AsyncSession = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
-    """List all saved conversations for a user."""
+    """List all saved conversations for the authenticated user in active workspace."""
+    user_email = _resolve_user_email(user)
+    scope, resolved_org_id = _resolve_chatbot_workspace(
+        user, workspace_scope, org_id, x_workspace_scope, x_org_id
+    )
     try:
-        return await get_user_conversations(db=db, user_email=user_email)
+        return await get_user_conversations(
+            user_id=user.user_id,
+            user_email=user_email,
+            workspace_scope=scope,
+            org_id=resolved_org_id,
+        )
     except Exception as e:
         logger.error(f"Error listing conversations: {e}", exc_info=True)
         raise HTTPException(
@@ -84,10 +143,24 @@ async def list_conversations(
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)
 async def get_conversation(
     conversation_id: str,
-    db: AsyncSession = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
-    """Retrieve full messages history for a conversation."""
-    detail = await get_conversation_details(db=db, conversation_id=conversation_id)
+    """Retrieve full messages history for an owned conversation in active workspace."""
+    user_email = _resolve_user_email(user)
+    scope, resolved_org_id = _resolve_chatbot_workspace(
+        user, workspace_scope, org_id, x_workspace_scope, x_org_id
+    )
+    detail = await get_conversation_details(
+        conversation_id=conversation_id,
+        user_id=user.user_id,
+        user_email=user_email,
+        workspace_scope=scope,
+        org_id=resolved_org_id,
+    )
     if not detail:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -99,10 +172,24 @@ async def get_conversation(
 @router.delete("/conversations/{conversation_id}")
 async def delete_conversation_endpoint(
     conversation_id: str,
-    db: AsyncSession = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
-    """Delete a specific conversation."""
-    success = await delete_conversation(db=db, conversation_id=conversation_id)
+    """Delete a specific conversation owned by the authenticated user in active workspace."""
+    user_email = _resolve_user_email(user)
+    scope, resolved_org_id = _resolve_chatbot_workspace(
+        user, workspace_scope, org_id, x_workspace_scope, x_org_id
+    )
+    success = await delete_conversation(
+        conversation_id=conversation_id,
+        user_id=user.user_id,
+        user_email=user_email,
+        workspace_scope=scope,
+        org_id=resolved_org_id,
+    )
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -113,9 +200,21 @@ async def delete_conversation_endpoint(
 
 @router.post("/conversations/clear")
 async def clear_conversations_endpoint(
-    user_email: str = Query(..., description="User email"),
-    db: AsyncSession = Depends(get_db),
+    user: AuthUser = Depends(get_current_user),
+    workspace_scope: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    x_workspace_scope: Optional[str] = Header(default=None),
+    x_org_id: Optional[str] = Header(default=None),
 ):
-    """Delete all conversations for a user."""
-    count = await clear_all_conversations(db=db, user_email=user_email)
+    """Delete all conversations for the authenticated user in active workspace."""
+    user_email = _resolve_user_email(user)
+    scope, resolved_org_id = _resolve_chatbot_workspace(
+        user, workspace_scope, org_id, x_workspace_scope, x_org_id
+    )
+    count = await clear_all_conversations(
+        user_id=user.user_id,
+        user_email=user_email,
+        workspace_scope=scope,
+        org_id=resolved_org_id,
+    )
     return {"status": "success", "deleted_count": count}

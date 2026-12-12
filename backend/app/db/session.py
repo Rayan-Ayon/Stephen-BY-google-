@@ -32,6 +32,18 @@ async def get_db():
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _ensure_column(
+            conn,
+            "ielts_advisor_conversations",
+            column="org_id",
+            col_def="org_id VARCHAR(64)",
+        )
+        await _ensure_column(
+            conn,
+            "ielts_advisor_conversations",
+            column="workspace_scope",
+            col_def="workspace_scope VARCHAR(32) NOT NULL DEFAULT 'personal'",
+        )
 
 
 BACKFILL_TARGET = "ayonburg@gmail.com"

@@ -1,4 +1,14 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
+import { supabase } from '../supabaseClient';
+import { API_BASE_URL } from '../src/config/api';
+import {
+    applySupabaseWorkspaceFilter,
+    getWorkspaceHeaders,
+    getWorkspaceQueryParams,
+    useWorkspace,
+    WORKSPACES_UPDATED_EVENT,
+} from '../workspaceContext';
+import { subscribeToActivityUpdates } from '../services/streakService';
 
 // ── Types ──
 
@@ -9,122 +19,52 @@ export interface SkillTelemetry {
     band: number;
     progressPercent: number;
     subDescriptor: string;
-    status: 'Mastered' | 'Target Gap' | 'Optimal';
+    status: 'Mastered' | 'Target Gap' | 'Optimal' | 'Untested';
 }
 
-export interface MockTestRecord {
+export interface LiveAttemptRecord {
     id: string;
     testName: string;
+    module: string;
     date: string;
-    overallBand: number;
+    overallBand: number | null;
     verified: boolean;
-    breakdown: { listening: number; reading: number; writing: number; speaking: number };
+    breakdown: Record<string, string | number>;
     examinerNotes: string;
 }
 
-export interface WeaknessVector {
+export interface LiveVaultItem {
     id: string;
-    category: string;
-    defectName: string;
-    severity: 'High' | 'Medium' | 'Low';
-    aiRecommendation: string;
-    chapterRef: string;
+    label: string;
+    type: 'essay' | 'audio' | 'exam';
+    storedAt: string;
 }
 
-export interface TargetUniversity {
-    institution: string;
-    degree: string;
-    requiredBand: number;
-    minWritingBand: number;
-    targetDate: string;
-    readinessPercentage: number;
-}
-
-// ── Mock Data ──
-
-const skills: SkillTelemetry[] = [
-    { skill: 'Listening', band: 7.0, progressPercent: 70, subDescriptor: 'L3 Academic Lecture Comprehension', status: 'Target Gap' },
-    { skill: 'Reading', band: 8.0, progressPercent: 80, subDescriptor: 'R4 Complex Argument Mapping', status: 'Optimal' },
-    { skill: 'Writing', band: 6.5, progressPercent: 65, subDescriptor: 'W2 Task Response Accuracy', status: 'Target Gap' },
-    { skill: 'Speaking', band: 7.5, progressPercent: 75, subDescriptor: 'S2 Fluency & Collocation Recall', status: 'Mastered' },
-];
-
-const weaknesses: WeaknessVector[] = [
+const DEFAULT_WEAKNESSES = [
     {
-        id: 'WK-01', category: 'Grammar', defectName: 'Subject-Verb Agreement Drift',
-        severity: 'High', aiRecommendation: 'Complete Module 4.2: Advanced Clause Structure Drills',
-        chapterRef: 'Advanced Grammar Vol. I',
+        id: 'WK-01', category: 'Grammar', defectName: 'Subject-Verb & Complex Clause Accuracy',
+        severity: 'High', aiRecommendation: 'Practice Writing Task 2 with Examiner Feedback',
+        chapterRef: 'Academic Grammar Matrix',
     },
     {
-        id: 'WK-02', category: 'Vocabulary', defectName: 'Academic Paraphrase Failure',
-        severity: 'Medium', aiRecommendation: 'Retake Task 2 Strategy Pack: Lexical Substitution',
+        id: 'WK-02', category: 'Vocabulary', defectName: 'Academic Lexical Resource Precision',
+        severity: 'Medium', aiRecommendation: 'Review Band 8+ Lexical Cards in Spaced Repetition',
         chapterRef: 'IELTS Vocabulary Matrix',
     },
     {
-        id: 'WK-03', category: 'Fluency', defectName: 'Filler Overuse in Part 3',
-        severity: 'Low', aiRecommendation: 'Practice Mock Speaking Session with Timeboxed Delivery',
-        chapterRef: 'Speaking Mastery Ch. 3',
+        id: 'WK-03', category: 'Fluency', defectName: 'Part 3 Extended Argument Coherence',
+        severity: 'Low', aiRecommendation: 'Run a 5-minute AI Speaking Partner Mock Interview',
+        chapterRef: 'Speaking Mastery Guide',
     },
 ];
-
-const mockTests: MockTestRecord[] = [
-    {
-        id: 'mock-01', testName: 'Cambridge IELTS 18 Mock #1', date: '2026-06-15', overallBand: 7.0, verified: false,
-        breakdown: { listening: 7.0, reading: 7.5, writing: 6.5, speaking: 7.0 },
-        examinerNotes: 'Writing Task 2 lacked coherent thesis. Speaking Part 3 needed more opinion depth.',
-    },
-    {
-        id: 'mock-02', testName: 'Cambridge IELTS 18 Mock #2', date: '2026-07-01', overallBand: 7.0, verified: false,
-        breakdown: { listening: 7.0, reading: 7.5, writing: 6.5, speaking: 7.0 },
-        examinerNotes: 'Reading improved significantly. Listening Section 4 still weak on proper nouns.',
-    },
-    {
-        id: 'mock-03', testName: 'Cambridge IELTS 18 Mock #3', date: '2026-07-20', overallBand: 7.0, verified: false,
-        breakdown: { listening: 7.0, reading: 7.5, writing: 6.5, speaking: 7.0 },
-        examinerNotes: 'Consistent performance. Writing Task 1 needs graph description vocabulary.',
-    },
-    {
-        id: 'mock-04', testName: 'Official IDP Practice Test', date: '2026-08-10', overallBand: 7.5, verified: true,
-        breakdown: { listening: 7.5, reading: 8.0, writing: 7.0, speaking: 7.5 },
-        examinerNotes: 'Excellent overall improvement. Writing needs paraphrasing polish for 8.0+.',
-    },
-];
-
-const targetUniversity: TargetUniversity = {
-    institution: 'University of Melbourne',
-    degree: 'Master of Data Science',
-    requiredBand: 7.5,
-    minWritingBand: 7.0,
-    targetDate: '2027-02-15',
-    readinessPercentage: 88,
-};
-
-const certificates = [
-    { id: 'c1', label: 'IELTS Academic — Band 7.0 (2025)', icon: '📜' },
-    { id: 'c2', label: 'Pearson PTE Core — Score 65 (2024)', icon: '🎯' },
-    { id: 'c3', label: 'Cambridge C1 Advanced — Grade A (2024)', icon: '🏅' },
-];
-
-const vaultItems = [
-    { id: 'v1', label: 'Task 2 Essay — "Climate Change Policy"', type: 'essay', storedAt: '2026-08-01' },
-    { id: 'v2', label: 'Speaking Session 07 — Part 2 Retelling', type: 'audio', storedAt: '2026-08-05' },
-    { id: 'v3', label: 'Writing Task 1 — Line Graph Analysis', type: 'essay', storedAt: '2026-08-10' },
-    { id: 'v4', label: 'Speaking Session 09 — Mock Interview', type: 'audio', storedAt: '2026-08-12' },
-];
-
-const peerNetwork = {
-    seniorExaminer: { name: 'Dr. Aisha Rahman', role: 'Lead Senior Examiner', status: 'Online' },
-    studyPartner: { name: 'Farhan Ahmed', role: 'Band 8.0 Study Partner', status: 'Active' },
-    aiCopilot: { name: 'Stephen AI Co-Pilot', role: 'Automated Diagnostic Engine', status: 'Running' },
-};
 
 // ── Inline SVG Icons ──
 
-const AvatarGlow: React.FC = () => (
+const AvatarGlow: React.FC<{ initials: string }> = ({ initials }) => (
     <div className="relative">
         <div className="absolute inset-0 rounded-full bg-gradient-to-br from-emerald-400/20 to-cyan-500/20 blur-xl animate-pulse" />
         <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border-2 border-emerald-500/30 flex items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.2)]">
-            <span className="text-2xl font-bold text-emerald-300">AY</span>
+            <span className="text-2xl font-bold text-emerald-300">{initials}</span>
         </div>
     </div>
 );
@@ -251,16 +191,274 @@ const Toast: React.FC<{ message: string; onDone: () => void }> = ({ message, onD
 // ── Main Component ──
 
 const ProfileWorkspace: React.FC = () => {
+    const { activeWorkspace, activeWorkspaceKey } = useWorkspace();
     const [globalPrivacyOverride, setGlobalPrivacyOverride] = useState<'custom' | 'all_private'>('custom');
     const [cardPrivacy, setCardPrivacy] = useState<Record<string, PrivacyLevel>>({
         header: 'public', skills: 'private', diagnostics: 'private',
         network: 'public', mocks: 'public', university: 'public',
         certificates: 'public', vault: 'private',
     });
-    const [expandedMockId, setExpandedMockId] = useState<string | null>('mock-04');
+    const [expandedMockId, setExpandedMockId] = useState<string | null>(null);
     const [isSyncing, setIsSyncing] = useState(false);
     const [toast, setToast] = useState<string | null>(null);
     const [vaultOpen, setVaultOpen] = useState(false);
+
+    const [userEmail, setUserEmail] = useState<string>('Candidate');
+    const [userName, setUserName] = useState<string>('Candidate');
+    const [overallBand, setOverallBand] = useState<number>(0);
+    const [dayStreak, setDayStreak] = useState<number>(0);
+    const [totalXp, setTotalXp] = useState<number>(0);
+    const [skills, setSkills] = useState<SkillTelemetry[]>([
+        { skill: 'Listening', band: 0, progressPercent: 0, subDescriptor: 'No Listening attempts yet', status: 'Untested' },
+        { skill: 'Reading', band: 0, progressPercent: 0, subDescriptor: 'No Reading attempts yet', status: 'Untested' },
+        { skill: 'Writing', band: 0, progressPercent: 0, subDescriptor: 'No Writing attempts yet', status: 'Untested' },
+        { skill: 'Speaking', band: 0, progressPercent: 0, subDescriptor: 'No Speaking attempts yet', status: 'Untested' },
+    ]);
+    const [recentAttempts, setRecentAttempts] = useState<LiveAttemptRecord[]>([]);
+    const [vaultItems, setVaultItems] = useState<LiveVaultItem[]>([]);
+    const [weakModuleHint, setWeakModuleHint] = useState<string>('Keep practicing to build AI diagnostic vectors.');
+
+    const loadProfileData = useCallback(async (showToast = false) => {
+        setIsSyncing(true);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const session = sessionData.session;
+            if (!session?.user) {
+                setIsSyncing(false);
+                return;
+            }
+            const uid = session.user.id;
+            const email = session.user.email || '';
+            const metaName =
+                session.user.user_metadata?.full_name ||
+                session.user.user_metadata?.name ||
+                (email ? email.split('@')[0] : 'Candidate');
+            setUserEmail(email || metaName);
+            setUserName(metaName);
+
+            // 1. Live overview metrics scoped to active workspace
+            const tzOffset = -new Date().getTimezoneOffset();
+            const qs = getWorkspaceQueryParams();
+            const metricsPromise = session.access_token
+                ? fetch(`${API_BASE_URL}/api/overview/metrics?tz_offset_minutes=${tzOffset}&${qs}`, {
+                      headers: {
+                          Authorization: `Bearer ${session.access_token}`,
+                          ...getWorkspaceHeaders(),
+                      },
+                  })
+                      .then((r) => (r.ok ? r.json() : null))
+                      .catch(() => null)
+                : Promise.resolve(null);
+
+            // 2. Live recent attempts from all 4 student tables scoped to activeWorkspace
+            const [metricsData, examsRes, writingsRes, speakingsRes, drillsRes] = await Promise.all([
+                metricsPromise,
+                applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('exam_attempts')
+                        .select('id, module, title, band_score, raw_score, correct_count, total_questions, teacher_override_band, teacher_feedback, review_status, created_at')
+                        .eq('user_id', uid)
+                )
+                    .order('created_at', { ascending: false })
+                    .limit(12),
+                applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('writing_submissions')
+                        .select('id, module_type, source_type, book_or_set_number, test_number, overall_band, evaluation, teacher_override_band, teacher_feedback, review_status, created_at')
+                        .eq('user_id', uid)
+                )
+                    .order('created_at', { ascending: false })
+                    .limit(12),
+                applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('speaking_submissions')
+                        .select('id, question_prompt, overall_band, fluency_score, lexical_score, grammar_score, pronunciation_score, teacher_override_band, teacher_feedback, review_status, created_at')
+                        .eq('user_id', uid)
+                )
+                    .order('created_at', { ascending: false })
+                    .limit(12),
+                applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('part_practice_attempts')
+                        .select('id, module, exam_title, drill_name, band_score, raw_score, total_questions, accuracy_percentage, created_at')
+                        .eq('user_id', uid)
+                )
+                    .order('created_at', { ascending: false })
+                    .limit(12),
+            ]);
+
+            if (metricsData) {
+                setOverallBand(typeof metricsData.overall_band === 'number' ? metricsData.overall_band : 0);
+                setDayStreak(Number(metricsData.day_streak || 0));
+                setTotalXp(Number(metricsData.total_xp || 0));
+                if (metricsData.mihu_guidance?.headline) {
+                    setWeakModuleHint(metricsData.mihu_guidance.headline);
+                }
+                const sk = metricsData.skills || {};
+                const toTelemetry = (label: SkillTelemetry['skill'], val: any): SkillTelemetry => {
+                    const num = typeof val === 'number' ? val : Number(val || 0);
+                    const status: SkillTelemetry['status'] =
+                        num <= 0 ? 'Untested' : num >= 7.5 ? 'Mastered' : num >= 6.5 ? 'Optimal' : 'Target Gap';
+                    return {
+                        skill: label,
+                        band: Number(num.toFixed(1)),
+                        progressPercent: num > 0 ? Math.min(100, Math.round((num / 9) * 100)) : 0,
+                        subDescriptor: num > 0 ? `Latest ${label} evaluation in ${activeWorkspace.name}` : `No ${label} attempts in this workspace yet`,
+                        status,
+                    };
+                };
+                setSkills([
+                    toTelemetry('Listening', sk.listening),
+                    toTelemetry('Reading', sk.reading),
+                    toTelemetry('Writing', sk.writing),
+                    toTelemetry('Speaking', sk.speaking),
+                ]);
+            }
+
+            const combined: Array<LiveAttemptRecord & { ts: number }> = [];
+            const vault: Array<LiveVaultItem & { ts: number }> = [];
+
+            (examsRes.data || []).forEach((row: any) => {
+                const effBand = row.teacher_override_band ?? row.band_score;
+                const d = row.created_at ? new Date(row.created_at) : new Date();
+                const mod = (row.module || 'Mock').toUpperCase();
+                const scoreVal = row.correct_count ?? row.raw_score;
+                const totalQ = row.total_questions;
+                const pct = scoreVal != null && totalQ ? Math.round((Number(scoreVal) / Number(totalQ)) * 100) : null;
+                combined.push({
+                    id: `exam-${row.id}`,
+                    testName: row.title || `${mod} Mock Exam`,
+                    module: mod,
+                    date: d.toLocaleDateString(),
+                    overallBand: effBand != null ? Number(effBand) : null,
+                    verified: row.review_status === 'teacher_verified' || row.teacher_override_band != null,
+                    breakdown: {
+                        Score: scoreVal != null && totalQ ? `${scoreVal}/${totalQ}` : '—',
+                        Accuracy: pct != null ? `${pct}%` : '—',
+                    },
+                    examinerNotes: row.teacher_feedback || 'Automated Cambridge scoring synced to workspace.',
+                    ts: d.getTime(),
+                });
+                vault.push({
+                    id: `v-exam-${row.id}`,
+                    label: `${row.title || mod} — Band ${effBand ?? '—'}`,
+                    type: 'exam',
+                    storedAt: d.toLocaleDateString(),
+                    ts: d.getTime(),
+                });
+            });
+
+            (writingsRes.data || []).forEach((row: any) => {
+                const effBand = row.teacher_override_band ?? row.overall_band;
+                const d = row.created_at ? new Date(row.created_at) : new Date();
+                const evalObj = row.evaluation || {};
+                const cs = evalObj.task2?.criteria || evalObj.task1?.criteria || evalObj.criteria || {};
+                const label = row.book_or_set_number
+                    ? `Writing ${row.source_type === 'mock' ? 'Mock' : 'Cambridge'} ${row.book_or_set_number} T${row.test_number || 1}`
+                    : `Writing (${row.module_type || 'Academic'})`;
+                combined.push({
+                    id: `writing-${row.id}`,
+                    testName: label,
+                    module: 'WRITING',
+                    date: d.toLocaleDateString(),
+                    overallBand: effBand != null ? Number(effBand) : null,
+                    verified: row.review_status === 'teacher_verified' || row.teacher_override_band != null,
+                    breakdown: {
+                        TA: cs.ta?.score ?? cs.tr?.score ?? '—',
+                        CC: cs.cc?.score ?? '—',
+                        LR: cs.lr?.score ?? '—',
+                        GRA: cs.gra?.score ?? '—',
+                    },
+                    examinerNotes: row.teacher_feedback || 'AI Writing assessment stored in Supabase.',
+                    ts: d.getTime(),
+                });
+                vault.push({
+                    id: `v-wr-${row.id}`,
+                    label: `${label} — Band ${effBand ?? '—'}`,
+                    type: 'essay',
+                    storedAt: d.toLocaleDateString(),
+                    ts: d.getTime(),
+                });
+            });
+
+            (speakingsRes.data || []).forEach((row: any) => {
+                const effBand = row.teacher_override_band ?? row.overall_band;
+                const d = row.created_at ? new Date(row.created_at) : new Date();
+                const spTitle = row.question_prompt
+                    ? String(row.question_prompt).slice(0, 48)
+                    : 'AI Speaking Interview';
+                combined.push({
+                    id: `speaking-${row.id}`,
+                    testName: spTitle,
+                    module: 'SPEAKING',
+                    date: d.toLocaleDateString(),
+                    overallBand: effBand != null ? Number(effBand) : null,
+                    verified: row.review_status === 'teacher_verified' || row.teacher_override_band != null,
+                    breakdown: {
+                        Fluency: row.fluency_score ?? '—',
+                        Lexical: row.lexical_score ?? '—',
+                        Grammar: row.grammar_score ?? '—',
+                        Pronun: row.pronunciation_score ?? '—',
+                    },
+                    examinerNotes: row.teacher_feedback || 'Gemini Live / Studio speaking evaluation.',
+                    ts: d.getTime(),
+                });
+                vault.push({
+                    id: `v-sp-${row.id}`,
+                    label: `${spTitle} — Band ${effBand ?? '—'}`,
+                    type: 'audio',
+                    storedAt: d.toLocaleDateString(),
+                    ts: d.getTime(),
+                });
+            });
+
+            (drillsRes.data || []).forEach((row: any) => {
+                const d = row.created_at ? new Date(row.created_at) : new Date();
+                combined.push({
+                    id: `drill-${row.id}`,
+                    testName: row.drill_name || row.exam_title || `${row.module || 'Part'} Drill`,
+                    module: `${(row.module || 'PART').toUpperCase()} DRILL`,
+                    date: d.toLocaleDateString(),
+                    overallBand: row.band_score != null ? Number(row.band_score) : null,
+                    verified: false,
+                    breakdown: {
+                        Score: row.raw_score != null && row.total_questions ? `${row.raw_score}/${row.total_questions}` : '—',
+                        Accuracy: row.accuracy_percentage != null ? `${Math.round(Number(row.accuracy_percentage))}%` : '—',
+                    },
+                    examinerNotes: 'Targeted Part Practice drill record.',
+                    ts: d.getTime(),
+                });
+            });
+
+            combined.sort((a, b) => b.ts - a.ts);
+            vault.sort((a, b) => b.ts - a.ts);
+            const sliced = combined.slice(0, 10);
+            setRecentAttempts(sliced);
+            setVaultItems(vault.slice(0, 12));
+            setExpandedMockId(sliced[0]?.id ?? null);
+            if (showToast) {
+                setToast('Live candidate metrics & attempts synced');
+            }
+        } catch (err) {
+            console.error('[ProfileWorkspace] Load failed:', err);
+        } finally {
+            setIsSyncing(false);
+        }
+    }, [activeWorkspace.name]);
+
+    useEffect(() => {
+        loadProfileData(false);
+    }, [loadProfileData, activeWorkspaceKey]);
+
+    useEffect(() => {
+        const unsub = subscribeToActivityUpdates(() => loadProfileData(false));
+        const onWs = () => loadProfileData(false);
+        window.addEventListener(WORKSPACES_UPDATED_EVENT, onWs);
+        return () => {
+            unsub();
+            window.removeEventListener(WORKSPACES_UPDATED_EVENT, onWs);
+        };
+    }, [loadProfileData]);
 
     const toggleCardPrivacy = useCallback((cardKey: string) => {
         setCardPrivacy((prev) => ({ ...prev, [cardKey]: prev[cardKey] === 'public' ? 'private' : 'public' }));
@@ -271,16 +469,19 @@ const ProfileWorkspace: React.FC = () => {
     }, [globalPrivacyOverride, cardPrivacy]);
 
     const handleResync = () => {
-        setIsSyncing(true);
-        setTimeout(() => {
-            setIsSyncing(false);
-            setToast('AI candidate metrics re-synced successfully');
-        }, 1500);
+        loadProfileData(true);
     };
 
     const handleSave = () => {
         setToast('Profile privacy settings saved');
     };
+
+    const initials = (userName || userEmail || 'U')
+        .split(/[\s.@_-]+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((p) => p[0].toUpperCase())
+        .join('') || 'U';
 
     const severityColor = (s: string) => {
         if (s === 'High') return 'bg-red-500/10 text-red-400 border border-red-500/30';
@@ -291,6 +492,7 @@ const ProfileWorkspace: React.FC = () => {
     const statusColor = (s: string) => {
         if (s === 'Mastered') return 'text-emerald-400';
         if (s === 'Target Gap') return 'text-amber-400';
+        if (s === 'Untested') return 'text-zinc-500';
         return 'text-cyan-400';
     };
 
@@ -318,15 +520,15 @@ const ProfileWorkspace: React.FC = () => {
             {/* ═══ SECTION A: HEADER CARD ═══ */}
             <div className="bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-xl rounded-2xl p-6 shadow-[0_8px_32px_rgba(0,0,0,0.4)]">
                 <div className="flex flex-col lg:flex-row items-start lg:items-center gap-6">
-                    <AvatarGlow />
+                    <AvatarGlow initials={initials} />
                     <div className="flex-1">
                         <div className="flex flex-wrap items-center gap-3 mb-2">
-                            <h1 className="text-xl font-bold text-white tracking-tight">ayonburg@gmail.com</h1>
+                            <h1 className="text-xl font-bold text-white tracking-tight">{userEmail}</h1>
                             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-                                Lv. 7 Scholar
+                                {totalXp} XP
                             </span>
                             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-                                Tier 3 Candidate
+                                {activeWorkspace.name}
                             </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-3 mt-3">
@@ -334,13 +536,10 @@ const ProfileWorkspace: React.FC = () => {
                                 🎯 Target: Band 7.5+
                             </span>
                             <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 text-xs font-medium">
-                                ⚡ Status: Exam Ready (88%)
+                                🔥 Streak: {dayStreak} {dayStreak === 1 ? 'Day' : 'Days'}
                             </span>
                             <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-400 border border-zinc-700 text-xs font-medium">
-                                🏛️ Melbourne Node
-                            </span>
-                            <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-400 border border-zinc-700 text-xs font-medium">
-                                🎓 DS Master&apos;s Track
+                                📊 Attempts in Workspace: {recentAttempts.length}
                             </span>
                         </div>
                     </div>
@@ -397,7 +596,9 @@ const ProfileWorkspace: React.FC = () => {
                             <div className="relative">
                                 <div className="absolute inset-0 rounded-full bg-emerald-500/10 blur-2xl" />
                                 <div className="relative w-28 h-28 rounded-full bg-zinc-800 border-2 border-emerald-500/30 flex flex-col items-center justify-center shadow-[0_0_30px_rgba(16,185,129,0.1)]">
-                                    <span className="text-3xl font-bold text-emerald-300">7.5</span>
+                                    <span className="text-3xl font-bold text-emerald-300">
+                                        {overallBand > 0 ? overallBand.toFixed(1) : '—'}
+                                    </span>
                                     <span className="text-[10px] text-zinc-500 uppercase tracking-wider">Overall Band</span>
                                 </div>
                             </div>
@@ -430,13 +631,13 @@ const ProfileWorkspace: React.FC = () => {
                         </div>
                         <div className="mb-4">
                             <div className="flex items-center justify-between mb-1.5">
-                                <span className="text-xs text-zinc-400">Error Density Meter</span>
-                                <span className="text-xs font-bold text-amber-400">18.4%</span>
+                                <span className="text-xs text-zinc-400">Active AI Insight</span>
+                                <span className="text-xs font-bold text-amber-400">{activeWorkspace.name}</span>
                             </div>
-                            <ProgressFill percent={18.4} color="from-amber-500 to-amber-400" />
+                            <p className="text-xs text-zinc-300 mb-2">{weakModuleHint}</p>
                         </div>
                         <div className="space-y-3">
-                            {weaknesses.map((w) => (
+                            {DEFAULT_WEAKNESSES.map((w) => (
                                 <div key={w.id} className="p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50 hover:border-zinc-600/50 transition-all">
                                     <div className="flex items-center justify-between mb-2">
                                         <span className="text-xs font-semibold text-zinc-300">{w.category}</span>
@@ -460,40 +661,31 @@ const ProfileWorkspace: React.FC = () => {
                         </button>
                     </div>
 
-                    {/* CARD 3: Peer Network & Coaching Links */}
+                    {/* CARD 3: Workspace Coaching Link */}
                     <div className="bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-xl rounded-2xl p-6 shadow-[0_8px_32px_rgba(0,0,0,0.4)] hover:border-zinc-700/80 transition-all duration-300">
                         <div className="flex items-center justify-between mb-5">
                             <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                                 <UserGroupIcon className="w-4 h-4 text-cyan-400" />
-                                Peer Network & Coaching Links
+                                Active Workspace &amp; AI Co-Pilot
                             </h2>
                             <PrivacyToggle cardKey="network" />
                         </div>
                         <div className="space-y-3">
                             <div className="flex items-center gap-3 p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
                                 <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 text-xs font-bold shrink-0">
-                                    AR
+                                    WS
                                 </div>
                                 <div className="flex-1">
-                                    <p className="text-sm font-medium text-white">{peerNetwork.seniorExaminer.name}</p>
-                                    <p className="text-[11px] text-zinc-500">{peerNetwork.seniorExaminer.role}</p>
+                                    <p className="text-sm font-medium text-white">{activeWorkspace.name}</p>
+                                    <p className="text-[11px] text-zinc-500">
+                                        {activeWorkspace.type === 'enterprise'
+                                            ? `Enterprise Coaching Workspace${activeWorkspace.batchName ? ` · ${activeWorkspace.batchName}` : ''}`
+                                            : 'Private Personal Sandbox'}
+                                    </p>
                                 </div>
                                 <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-medium">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                                    {peerNetwork.seniorExaminer.status}
-                                </span>
-                            </div>
-                            <div className="flex items-center gap-3 p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
-                                <div className="w-9 h-9 rounded-full bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 text-xs font-bold shrink-0">
-                                    FA
-                                </div>
-                                <div className="flex-1">
-                                    <p className="text-sm font-medium text-white">{peerNetwork.studyPartner.name}</p>
-                                    <p className="text-[11px] text-zinc-500">{peerNetwork.studyPartner.role}</p>
-                                </div>
-                                <span className="flex items-center gap-1 text-[10px] text-cyan-400 font-medium">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-                                    {peerNetwork.studyPartner.status}
+                                    Active
                                 </span>
                             </div>
                             <div className="flex items-center gap-3 p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
@@ -501,12 +693,12 @@ const ProfileWorkspace: React.FC = () => {
                                     <SparklesIcon className="w-4 h-4" />
                                 </div>
                                 <div className="flex-1">
-                                    <p className="text-sm font-medium text-white">{peerNetwork.aiCopilot.name}</p>
-                                    <p className="text-[11px] text-zinc-500">{peerNetwork.aiCopilot.role}</p>
+                                    <p className="text-sm font-medium text-white">Stephen AI Co-Pilot</p>
+                                    <p className="text-[11px] text-zinc-500">Gemini Diagnostic &amp; RAG Engine</p>
                                 </div>
                                 <span className="flex items-center gap-1 text-[10px] text-amber-400 font-medium">
                                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                                    {peerNetwork.aiCopilot.status}
+                                    Live
                                 </span>
                             </div>
                         </div>
@@ -516,130 +708,103 @@ const ProfileWorkspace: React.FC = () => {
                 {/* ── RIGHT COLUMN ── */}
                 <div className="lg:col-span-7 space-y-6">
 
-                    {/* CARD 4: Official Mock Scores & Showcase */}
+                    {/* CARD 4: Live Recent Exam & Practice Showcase */}
                     <div className="bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-xl rounded-2xl p-6 shadow-[0_8px_32px_rgba(0,0,0,0.4)] hover:border-zinc-700/80 transition-all duration-300">
                         <div className="flex items-center justify-between mb-5">
                             <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                                 <AcademicCapIcon className="w-4 h-4 text-violet-400" />
-                                Official Mock Scores & Showcase
+                                Completed Attempts &amp; Scores ({activeWorkspace.name})
                             </h2>
                             <PrivacyToggle cardKey="mocks" />
                         </div>
-                        <div className="space-y-3">
-                            {mockTests.map((m) => (
-                                <div key={m.id} className="rounded-xl bg-zinc-800/50 border border-zinc-700/50 overflow-hidden hover:border-zinc-600/50 transition-all">
-                                    <button
-                                        onClick={() => setExpandedMockId(expandedMockId === m.id ? null : m.id)}
-                                        className="w-full flex items-center justify-between p-4 text-left"
-                                    >
-                                        <div className="flex items-center gap-4">
-                                            <span className={`px-3 py-1.5 rounded-full text-sm font-bold ${
-                                                m.overallBand >= 7.5
-                                                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                                    : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                            }`}>
-                                                {m.overallBand}
-                                            </span>
-                                            <div>
-                                                <p className="text-sm font-medium text-white">{m.testName}</p>
-                                                <p className="text-[11px] text-zinc-500">{m.date}</p>
-                                            </div>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                            {m.verified && (
-                                                <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-semibold">
-                                                    <ShieldCheckMini className="w-3 h-3" /> Verified
+                        {recentAttempts.length === 0 ? (
+                            <div className="p-6 rounded-xl bg-zinc-800/40 border border-zinc-700/40 text-center">
+                                <p className="text-sm font-medium text-zinc-300">
+                                    No completed attempts in {activeWorkspace.name} yet
+                                </p>
+                                <p className="text-xs text-zinc-500 mt-1">
+                                    Complete a Listening, Reading, Writing, Speaking, or Part Practice session to see your verified scorecard here.
+                                </p>
+                            </div>
+                        ) : (
+                            <div className="space-y-3">
+                                {recentAttempts.map((m) => (
+                                    <div key={m.id} className="rounded-xl bg-zinc-800/50 border border-zinc-700/50 overflow-hidden hover:border-zinc-600/50 transition-all">
+                                        <button
+                                            onClick={() => setExpandedMockId(expandedMockId === m.id ? null : m.id)}
+                                            className="w-full flex items-center justify-between p-4 text-left"
+                                        >
+                                            <div className="flex items-center gap-4">
+                                                <span className={`px-3 py-1.5 rounded-full text-sm font-bold ${
+                                                    (m.overallBand ?? 0) >= 7.0
+                                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                                }`}>
+                                                    {m.overallBand !== null ? m.overallBand.toFixed(1) : '—'}
                                                 </span>
-                                            )}
-                                            <ChevronIcon className="w-4 h-4 text-zinc-500" open={expandedMockId === m.id} />
-                                        </div>
-                                    </button>
-                                    {expandedMockId === m.id && (
-                                        <div className="px-4 pb-4 space-y-4 border-t border-zinc-700/50">
-                                            <div className="grid grid-cols-4 gap-2 pt-4">
-                                                {Object.entries(m.breakdown).map(([k, v]) => (
-                                                    <div key={k} className="p-2 rounded-lg bg-zinc-900/60 border border-zinc-700/40 text-center">
-                                                        <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">{k}</p>
-                                                        <p className="text-sm font-bold text-white">{v}</p>
-                                                    </div>
-                                                ))}
+                                                <div>
+                                                    <p className="text-sm font-medium text-white">{m.testName}</p>
+                                                    <p className="text-[11px] text-zinc-500">{m.module} · {m.date}</p>
+                                                </div>
                                             </div>
-                                            <div className="p-3 rounded-lg bg-zinc-900/40 border border-zinc-800/50">
-                                                <p className="text-[11px] text-zinc-500 mb-1 font-semibold uppercase tracking-wider">Examiner Notes</p>
-                                                <p className="text-xs text-zinc-300 italic">"{m.examinerNotes}"</p>
+                                            <div className="flex items-center gap-3">
+                                                {m.verified && (
+                                                    <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-semibold">
+                                                        <ShieldCheckMini className="w-3 h-3" /> Teacher Verified
+                                                    </span>
+                                                )}
+                                                <ChevronIcon className="w-4 h-4 text-zinc-500" open={expandedMockId === m.id} />
                                             </div>
-                                            <button className="flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors">
-                                                <DownloadIcon className="w-3.5 h-3.5" />
-                                                Download Scorecard PDF
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-                            ))}
-                        </div>
+                                        </button>
+                                        {expandedMockId === m.id && (
+                                            <div className="px-4 pb-4 space-y-4 border-t border-zinc-700/50">
+                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-4">
+                                                    {Object.entries(m.breakdown).map(([k, v]) => (
+                                                        <div key={k} className="p-2 rounded-lg bg-zinc-900/60 border border-zinc-700/40 text-center">
+                                                            <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">{k}</p>
+                                                            <p className="text-sm font-bold text-white">{String(v)}</p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                                <div className="p-3 rounded-lg bg-zinc-900/40 border border-zinc-800/50">
+                                                    <p className="text-[11px] text-zinc-500 mb-1 font-semibold uppercase tracking-wider">Notes</p>
+                                                    <p className="text-xs text-zinc-300 italic">&ldquo;{m.examinerNotes}&rdquo;</p>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
                     </div>
 
-                    {/* CARD 5: Target University & Visa Goals */}
+                    {/* CARD 5: Target University & Readiness */}
                     <div className="bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-xl rounded-2xl p-6 shadow-[0_8px_32px_rgba(0,0,0,0.4)] hover:border-zinc-700/80 transition-all duration-300">
                         <div className="flex items-center justify-between mb-5">
                             <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                                 <AcademicCapIcon className="w-4 h-4 text-blue-400" />
-                                Target University & Visa Goals
+                                Target Band &amp; Readiness
                             </h2>
                             <PrivacyToggle cardKey="university" />
-                        </div>
-                        <div className="flex items-start gap-4 mb-5">
-                            <div className="w-12 h-12 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center shrink-0">
-                                <AcademicCapIcon className="w-6 h-6 text-blue-400" />
-                            </div>
-                            <div>
-                                <h3 className="text-base font-bold text-white">{targetUniversity.institution}</h3>
-                                <p className="text-xs text-zinc-500">{targetUniversity.degree}</p>
-                            </div>
                         </div>
                         <div className="grid grid-cols-2 gap-3 mb-5">
                             <div className="p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
                                 <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">Required Overall Band</p>
-                                <p className="text-lg font-bold text-white">{targetUniversity.requiredBand}</p>
+                                <p className="text-lg font-bold text-white">7.5</p>
                             </div>
                             <div className="p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
-                                <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">Minimum Writing Band</p>
-                                <p className="text-lg font-bold text-white">{targetUniversity.minWritingBand}</p>
-                            </div>
-                            <div className="p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
-                                <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">Target Date</p>
-                                <p className="text-sm font-bold text-white">{targetUniversity.targetDate}</p>
-                            </div>
-                            <div className="p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50">
-                                <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">Visa Readiness</p>
-                                <p className="text-lg font-bold text-emerald-400">{targetUniversity.readinessPercentage}%</p>
+                                <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-1">Current Overall</p>
+                                <p className="text-lg font-bold text-emerald-400">{overallBand > 0 ? overallBand.toFixed(1) : '—'}</p>
                             </div>
                         </div>
                         <div>
                             <div className="flex items-center justify-between mb-1.5">
                                 <span className="text-xs text-zinc-400">Overall Readiness</span>
-                                <span className="text-xs font-bold text-emerald-400">{targetUniversity.readinessPercentage}%</span>
+                                <span className="text-xs font-bold text-emerald-400">
+                                    {overallBand > 0 ? `${Math.min(100, Math.round((overallBand / 7.5) * 100))}%` : '0%'}
+                                </span>
                             </div>
-                            <ProgressFill percent={targetUniversity.readinessPercentage} color="from-blue-500 to-cyan-400" />
-                        </div>
-                    </div>
-
-                    {/* CARD 6: Verified Certificates & Digital Assets */}
-                    <div className="bg-zinc-900/80 border border-zinc-800/80 backdrop-blur-xl rounded-2xl p-6 shadow-[0_8px_32px_rgba(0,0,0,0.4)] hover:border-zinc-700/80 transition-all duration-300">
-                        <div className="flex items-center justify-between mb-5">
-                            <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                                <ShieldCheckMini className="w-4 h-4 text-emerald-400" />
-                                Verified Certificates & Digital Assets
-                            </h2>
-                            <PrivacyToggle cardKey="certificates" />
-                        </div>
-                        <div className="flex flex-wrap gap-3">
-                            {certificates.map((c) => (
-                                <div key={c.id} className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-zinc-800/50 border border-zinc-700/50 hover:border-emerald-500/30 transition-all">
-                                    <span className="text-lg">{c.icon}</span>
-                                    <span className="text-xs font-medium text-zinc-300">{c.label}</span>
-                                </div>
-                            ))}
+                            <ProgressFill percent={overallBand > 0 ? Math.min(100, Math.round((overallBand / 7.5) * 100)) : 0} color="from-blue-500 to-cyan-400" />
                         </div>
                     </div>
 
@@ -648,12 +813,12 @@ const ProfileWorkspace: React.FC = () => {
                         <div className="flex items-center justify-between mb-5">
                             <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
                                 <DocumentIcon className="w-4 h-4 text-zinc-400" />
-                                Practice History & Raw Vault
+                                Practice History &amp; Raw Vault
                             </h2>
                             <PrivacyToggle cardKey="vault" />
                         </div>
                         <div className="flex items-center justify-between mb-4">
-                            <span className="text-xs text-zinc-500">{vaultItems.length} stored items</span>
+                            <span className="text-xs text-zinc-500">{vaultItems.length} stored items in {activeWorkspace.name}</span>
                             <button
                                 onClick={() => setVaultOpen(!vaultOpen)}
                                 className="flex items-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
@@ -664,24 +829,28 @@ const ProfileWorkspace: React.FC = () => {
                         </div>
                         {vaultOpen && (
                             <div className="space-y-2">
-                                {vaultItems.map((v) => (
-                                    <div key={v.id} className="flex items-center gap-3 p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50 hover:border-zinc-600/50 transition-all">
-                                        <div className="w-8 h-8 rounded-lg bg-zinc-700/50 flex items-center justify-center shrink-0">
-                                            {v.type === 'essay' ? (
-                                                <DocumentIcon className="w-4 h-4 text-zinc-400" />
-                                            ) : (
-                                                <MicrophoneIcon className="w-4 h-4 text-zinc-400" />
-                                            )}
+                                {vaultItems.length === 0 ? (
+                                    <p className="text-xs text-zinc-500 py-2">No stored submissions in this workspace yet.</p>
+                                ) : (
+                                    vaultItems.map((v) => (
+                                        <div key={v.id} className="flex items-center gap-3 p-3 rounded-xl bg-zinc-800/50 border border-zinc-700/50 hover:border-zinc-600/50 transition-all">
+                                            <div className="w-8 h-8 rounded-lg bg-zinc-700/50 flex items-center justify-center shrink-0">
+                                                {v.type === 'essay' ? (
+                                                    <DocumentIcon className="w-4 h-4 text-zinc-400" />
+                                                ) : (
+                                                    <MicrophoneIcon className="w-4 h-4 text-zinc-400" />
+                                                )}
+                                            </div>
+                                            <div className="flex-1 min-w-0">
+                                                <p className="text-xs font-medium text-zinc-300 truncate">{v.label}</p>
+                                                <p className="text-[10px] text-zinc-500">{v.storedAt}</p>
+                                            </div>
+                                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-500 border border-zinc-600 uppercase tracking-wider">
+                                                {v.type}
+                                            </span>
                                         </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-medium text-zinc-300 truncate">{v.label}</p>
-                                            <p className="text-[10px] text-zinc-500">{v.storedAt}</p>
-                                        </div>
-                                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-500 border border-zinc-600 uppercase tracking-wider">
-                                            {v.type}
-                                        </span>
-                                    </div>
-                                ))}
+                                    ))
+                                )}
                             </div>
                         )}
                     </div>

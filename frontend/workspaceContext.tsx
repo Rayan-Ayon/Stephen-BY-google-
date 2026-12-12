@@ -1,142 +1,290 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { supabase } from './supabaseClient';
+import {
+  getMyWorkspaces,
+  submitJoinRequest,
+  type JoinedWorkspace,
+} from './services/orgService';
 
 export interface Workspace {
-    id: string;
-    type: 'individual' | 'enterprise';
-    name: string;
-    code?: string;
+  id: string;
+  type: 'individual' | 'enterprise';
+  name: string;
+  code?: string;
+  batchId?: string | null;
+  batchName?: string | null;
+  role?: string;
 }
 
 export const INDIVIDUAL_WORKSPACE: Workspace = {
-    id: 'personal',
-    type: 'individual',
-    name: 'Personal Sandbox',
+  id: 'personal',
+  type: 'individual',
+  name: 'Personal Sandbox',
 };
 
-interface KnownWorkspaceEntry {
-    code: string;
-    workspace: Workspace;
+const ACTIVE_WORKSPACE_KEY = 'stephen_active_workspace';
+export const WORKSPACES_UPDATED_EVENT = 'stephen_workspaces_updated';
+
+function mapJoinedToWorkspace(jw: JoinedWorkspace): Workspace {
+  return {
+    id: jw.org_id,
+    type: 'enterprise',
+    name: jw.org_name,
+    batchId: jw.batch_id ?? null,
+    batchName: jw.batch_name ?? null,
+    role: jw.role,
+  };
 }
 
-const KNOWN_WORKSPACE_CODES: KnownWorkspaceEntry[] = [
-    {
-        code: 'FARMGATE-2026',
-        workspace: { id: 'farmgate', type: 'enterprise', name: 'Farmgate Executive Batch', code: 'FARMGATE-2026' },
-    },
-];
+/**
+ * Pure helper for service layers (telemetryEgress, writingEvaluationService,
+ * partPracticeHistoryService, exams) to tag every saved student submission
+ * strictly with the currently active workspace.
+ */
+export function getActiveWorkspaceTag(): {
+  org_id: string | null;
+  workspace_scope: 'personal' | 'enterprise';
+} {
+  if (typeof window === 'undefined') {
+    return { org_id: null, workspace_scope: 'personal' };
+  }
+  try {
+    const raw = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
+    if (!raw) return { org_id: null, workspace_scope: 'personal' };
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.type === 'enterprise' &&
+      typeof parsed.id === 'string' &&
+      parsed.id.length > 0 &&
+      parsed.id !== 'personal' &&
+      parsed.id !== 'farmgate' &&
+      parsed.id !== 'farmgate_exec'
+    ) {
+      return { org_id: parsed.id, workspace_scope: 'enterprise' };
+    }
+  } catch {
+    // fallback to personal
+  }
+  return { org_id: null, workspace_scope: 'personal' };
+}
 
-const WORKSPACES_KEY = 'stephen_workspaces';
-const ACTIVE_WORKSPACE_KEY = 'stephen_active_workspace';
+export function getWorkspaceStorageSuffix(): string {
+  const tag = getActiveWorkspaceTag();
+  return tag.workspace_scope === 'enterprise' && tag.org_id
+    ? `org_${tag.org_id}`
+    : 'personal';
+}
 
-const SEEDED_WORKSPACES: Workspace[] = [
-    INDIVIDUAL_WORKSPACE,
-    ...KNOWN_WORKSPACE_CODES.map(entry => entry.workspace),
-];
+export function getWorkspaceScopedStorageKey(baseKey: string): string {
+  return `${baseKey}::${getWorkspaceStorageSuffix()}`;
+}
+
+export function getWorkspaceHeaders(): Record<string, string> {
+  const tag = getActiveWorkspaceTag();
+  const headers: Record<string, string> = {
+    'X-Workspace-Scope': tag.workspace_scope,
+  };
+  if (tag.org_id) {
+    headers['X-Org-Id'] = tag.org_id;
+  }
+  return headers;
+}
+
+export function getWorkspaceQueryParams(): string {
+  const tag = getActiveWorkspaceTag();
+  return tag.org_id
+    ? `workspace_scope=${tag.workspace_scope}&org_id=${encodeURIComponent(tag.org_id)}`
+    : `workspace_scope=${tag.workspace_scope}`;
+}
+
+export function applySupabaseWorkspaceFilter<T extends { eq: (col: string, val: any) => T; is: (col: string, val: any) => T }>(
+  query: T
+): T {
+  const tag = getActiveWorkspaceTag();
+  if (tag.workspace_scope === 'enterprise' && tag.org_id) {
+    return query.eq('org_id', tag.org_id).eq('workspace_scope', 'enterprise');
+  }
+  return query.is('org_id', null);
+}
+
+function readStoredActive(): Workspace {
+  if (typeof window === 'undefined') return INDIVIDUAL_WORKSPACE;
+  try {
+    const stored = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (
+        parsed &&
+        parsed.type === 'enterprise' &&
+        typeof parsed.id === 'string' &&
+        parsed.id !== 'personal' &&
+        parsed.id !== 'farmgate' &&
+        parsed.id !== 'farmgate_exec' &&
+        parsed.id !== 'buet_grid'
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return INDIVIDUAL_WORKSPACE;
+}
 
 interface WorkspaceContextValue {
-    activeWorkspace: Workspace;
-    workspaces: Workspace[];
-    setActiveWorkspace: (ws: Workspace) => void;
-    joinWorkspace: (code: string) => string | null;
+  activeWorkspace: Workspace;
+  activeWorkspaceKey: string;
+  workspaces: Workspace[];
+  loadingWorkspaces: boolean;
+  isSwitchingWorkspace: boolean;
+  setActiveWorkspace: (ws: Workspace) => void;
+  refreshWorkspaces: () => Promise<void>;
+  requestJoinWorkspace: (
+    code: string,
+    note: string
+  ) => Promise<{ ok: boolean; orgName?: string; error?: string }>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
-// Normalizes persisted workspaces: drops removed nodes (buet_grid), remaps renamed
-// ids (farmgate_exec → farmgate), and guarantees the individual workspace exists.
-const migrateStored = (list: Workspace[]): Workspace[] => {
-    const seen = new Map<string, Workspace>();
-    const farmgateEntry = KNOWN_WORKSPACE_CODES.find(k => k.workspace.id === 'farmgate');
-    for (const ws of list) {
-        if (ws.id === 'buet_grid') continue;
-        if (ws.id === 'farmgate_exec') {
-            if (farmgateEntry) seen.set(farmgateEntry.workspace.id, farmgateEntry.workspace);
-            continue;
-        }
-        seen.set(ws.id, ws);
-    }
-    if (!seen.has('personal')) seen.set('personal', INDIVIDUAL_WORKSPACE);
-    return [...seen.values()];
-};
-
-const readStoredWorkspaces = (): Workspace[] => {
-    const stored = localStorage.getItem(WORKSPACES_KEY);
-    if (stored) {
-        try {
-            const parsed = JSON.parse(stored);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-                return migrateStored(parsed);
-            }
-        } catch {
-            // Corrupt cache — fall through to seeds.
-        }
-    }
-    return SEEDED_WORKSPACES;
-};
-
-const readStoredActive = (): Workspace => {
-    const stored = localStorage.getItem(ACTIVE_WORKSPACE_KEY);
-    if (stored) {
-        try {
-            const parsed = JSON.parse(stored);
-            if (parsed && parsed.id) {
-                const migrated = migrateStored([parsed]);
-                if (migrated.length > 0) {
-                    return migrated[0];
-                }
-            }
-        } catch {
-            // Corrupt cache — fall through to default.
-        }
-    }
-    return INDIVIDUAL_WORKSPACE;
-};
-
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-    const [workspaces, setWorkspaces] = useState<Workspace[]>(readStoredWorkspaces);
-    const [activeWorkspace, setActiveWorkspace] = useState<Workspace>(readStoredActive);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([INDIVIDUAL_WORKSPACE]);
+  const [activeWorkspace, setActiveWorkspaceState] = useState<Workspace>(readStoredActive);
+  const [loadingWorkspaces, setLoadingWorkspaces] = useState<boolean>(false);
+  const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState<boolean>(false);
+  const switchTimerRef = useRef<number | null>(null);
 
-    useEffect(() => {
-        localStorage.setItem(WORKSPACES_KEY, JSON.stringify(workspaces));
-    }, [workspaces]);
+  const activeWorkspaceKey =
+    activeWorkspace.type === 'enterprise' && activeWorkspace.id
+      ? `org_${activeWorkspace.id}`
+      : 'personal';
 
-    useEffect(() => {
-        localStorage.setItem(ACTIVE_WORKSPACE_KEY, JSON.stringify(activeWorkspace));
-    }, [activeWorkspace]);
+  const setActiveWorkspace = useCallback(
+    (ws: Workspace) => {
+      const targetKey = ws.type === 'enterprise' && ws.id ? `org_${ws.id}` : 'personal';
+      const currentKey =
+        activeWorkspace.type === 'enterprise' && activeWorkspace.id
+          ? `org_${activeWorkspace.id}`
+          : 'personal';
 
-    const joinWorkspace = (code: string): string | null => {
-        const normalized = code.trim().toUpperCase();
-        if (!normalized) {
-            return 'Enter a valid space code.';
+      if (targetKey !== currentKey) {
+        if (switchTimerRef.current !== null) {
+          window.clearTimeout(switchTimerRef.current);
         }
-        const known = KNOWN_WORKSPACE_CODES.find(
-            entry => entry.code.toUpperCase() === normalized
-        );
-        if (!known) {
-            return 'Invalid code. No workspace found for this code.';
-        }
-        const existing = workspaces.find(w => w.id === known.workspace.id);
-        if (!existing) {
-            setWorkspaces(prev => [...prev, known.workspace]);
-        }
-        setActiveWorkspace(known.workspace);
-        return null;
+        setIsSwitchingWorkspace(true);
+        switchTimerRef.current = window.setTimeout(() => {
+          setIsSwitchingWorkspace(false);
+          switchTimerRef.current = null;
+        }, 320);
+      }
+
+      setActiveWorkspaceState(ws);
+      try {
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, JSON.stringify(ws));
+        window.dispatchEvent(new CustomEvent(WORKSPACES_UPDATED_EVENT, { detail: ws }));
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    [activeWorkspace]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (switchTimerRef.current !== null) {
+        window.clearTimeout(switchTimerRef.current);
+      }
     };
+  }, []);
 
-    const value: WorkspaceContextValue = {
-        activeWorkspace,
-        workspaces,
-        setActiveWorkspace,
-        joinWorkspace,
+  const refreshWorkspaces = useCallback(async () => {
+    setLoadingWorkspaces(true);
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session) {
+        setWorkspaces([INDIVIDUAL_WORKSPACE]);
+        setActiveWorkspaceState(INDIVIDUAL_WORKSPACE);
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, JSON.stringify(INDIVIDUAL_WORKSPACE));
+        return;
+      }
+
+      const res = await getMyWorkspaces();
+      const enterpriseList = (res.workspaces || []).map(mapJoinedToWorkspace);
+      const nextList = [INDIVIDUAL_WORKSPACE, ...enterpriseList];
+      setWorkspaces(nextList);
+
+      setActiveWorkspaceState((current) => {
+        if (current.id === INDIVIDUAL_WORKSPACE.id) return INDIVIDUAL_WORKSPACE;
+        const stillJoined = enterpriseList.find((w) => w.id === current.id);
+        const resolved = stillJoined || INDIVIDUAL_WORKSPACE;
+        try {
+          localStorage.setItem(ACTIVE_WORKSPACE_KEY, JSON.stringify(resolved));
+        } catch {}
+        return resolved;
+      });
+    } catch {
+      setWorkspaces([INDIVIDUAL_WORKSPACE]);
+      setActiveWorkspaceState(INDIVIDUAL_WORKSPACE);
+      try {
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, JSON.stringify(INDIVIDUAL_WORKSPACE));
+      } catch {}
+    } finally {
+      setLoadingWorkspaces(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshWorkspaces();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(() => {
+      refreshWorkspaces();
+    });
+    const onExternalRefresh = () => {
+      refreshWorkspaces();
     };
+    window.addEventListener('stephen_org_membership_changed', onExternalRefresh);
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener('stephen_org_membership_changed', onExternalRefresh);
+    };
+  }, [refreshWorkspaces]);
 
-    return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+  const requestJoinWorkspace = useCallback(
+    async (code: string, note: string) => {
+      const cleanCode = code.trim();
+      if (!cleanCode) {
+        return { ok: false, error: 'Enter a valid join code.' };
+      }
+      try {
+        const res = await submitJoinRequest({ code: cleanCode, note: note.trim() });
+        return { ok: true, orgName: res.organization?.name || 'the institute' };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Unable to submit join request.' };
+      }
+    },
+    []
+  );
+
+  const value: WorkspaceContextValue = {
+    activeWorkspace,
+    activeWorkspaceKey,
+    workspaces,
+    loadingWorkspaces,
+    isSwitchingWorkspace,
+    setActiveWorkspace,
+    refreshWorkspaces,
+    requestJoinWorkspace,
+  };
+
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 };
 
 export const useWorkspace = (): WorkspaceContextValue => {
-    const ctx = useContext(WorkspaceContext);
-    if (!ctx) {
-        throw new Error('useWorkspace must be used within a WorkspaceProvider');
-    }
-    return ctx;
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) {
+    throw new Error('useWorkspace must be used within a WorkspaceProvider');
+  }
+  return ctx;
 };

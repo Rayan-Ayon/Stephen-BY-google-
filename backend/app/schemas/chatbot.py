@@ -15,6 +15,8 @@ class ChatRequest(BaseModel):
     conversation_id: Optional[str] = None
     history: Optional[List[ChatMessage]] = None
     user_email: Optional[str] = ""
+    org_id: Optional[str] = None
+    workspace_scope: Optional[str] = None
 
 
 class ChatResponse(BaseModel):

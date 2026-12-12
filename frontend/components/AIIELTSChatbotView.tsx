@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { supabase } from '@/supabaseClient';
+import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 import { useRayanChat } from '@/context/RayanChatContext';
 import RayanMessageFormatter from './chat/RayanMessageFormatter';
 import AIRewriterHistoryModal from './enterprise/writing/AIRewriterHistoryModal';
@@ -163,12 +164,18 @@ const AIIELTSChatbotView: React.FC<AIIELTSChatbotViewProps> = ({ userEmail: _use
         let cancelled = false;
         const loadAttempt = async () => {
             try {
+                const { data: { session } } = await supabase.auth.getSession();
+                const currentUserId = session?.user?.id;
+
                 // 1. Try exam_attempts
-                const { data: examData } = await (supabase as any)
-                    .from('exam_attempts')
-                    .select('*')
-                    .eq('id', selectedAttemptIdForModal)
-                    .maybeSingle();
+                let examQ = applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('exam_attempts')
+                        .select('*')
+                        .eq('id', selectedAttemptIdForModal)
+                );
+                if (currentUserId) examQ = examQ.eq('user_id', currentUserId);
+                const { data: examData } = await examQ.maybeSingle();
 
                 if (!cancelled && examData) {
                     setModalAttemptData({ type: examData.module || 'reading', data: examData });
@@ -176,11 +183,14 @@ const AIIELTSChatbotView: React.FC<AIIELTSChatbotViewProps> = ({ userEmail: _use
                 }
 
                 // 2. Try part_practice_attempts
-                const { data: drillData } = await (supabase as any)
-                    .from('part_practice_attempts')
-                    .select('*')
-                    .eq('id', selectedAttemptIdForModal)
-                    .maybeSingle();
+                let drillQ = applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('part_practice_attempts')
+                        .select('*')
+                        .eq('id', selectedAttemptIdForModal)
+                );
+                if (currentUserId) drillQ = drillQ.eq('user_id', currentUserId);
+                const { data: drillData } = await drillQ.maybeSingle();
 
                 if (!cancelled && drillData) {
                     setModalAttemptData({ type: drillData.module || 'drill', data: drillData });
@@ -188,11 +198,14 @@ const AIIELTSChatbotView: React.FC<AIIELTSChatbotViewProps> = ({ userEmail: _use
                 }
 
                 // 3. Try speaking_submissions
-                const { data: spkData } = await (supabase as any)
-                    .from('speaking_submissions')
-                    .select('*')
-                    .or(`id.eq.${selectedAttemptIdForModal},submission_id.eq.${selectedAttemptIdForModal}`)
-                    .maybeSingle();
+                let spkQ = applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('speaking_submissions')
+                        .select('*')
+                        .or(`id.eq.${selectedAttemptIdForModal},submission_id.eq.${selectedAttemptIdForModal}`)
+                );
+                if (currentUserId) spkQ = spkQ.eq('user_id', currentUserId);
+                const { data: spkData } = await spkQ.maybeSingle();
 
                 if (!cancelled && spkData) {
                     setModalAttemptData({ type: 'speaking', data: spkData });
@@ -200,11 +213,14 @@ const AIIELTSChatbotView: React.FC<AIIELTSChatbotViewProps> = ({ userEmail: _use
                 }
 
                 // 4. Try writing_submissions
-                const { data: wrtData } = await (supabase as any)
-                    .from('writing_submissions')
-                    .select('*')
-                    .eq('id', selectedAttemptIdForModal)
-                    .maybeSingle();
+                let wrtQ = applySupabaseWorkspaceFilter(
+                    (supabase as any)
+                        .from('writing_submissions')
+                        .select('*')
+                        .eq('id', selectedAttemptIdForModal)
+                );
+                if (currentUserId) wrtQ = wrtQ.eq('user_id', currentUserId);
+                const { data: wrtData } = await wrtQ.maybeSingle();
 
                 if (!cancelled && wrtData) {
                     setModalAttemptData({ type: 'writing', data: wrtData });

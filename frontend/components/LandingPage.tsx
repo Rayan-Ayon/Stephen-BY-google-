@@ -837,10 +837,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
                                 Institution Command Portal
                             </button>
                             <button
-                                onClick={() => navigateTo('/business/contact')}
+                                onClick={() => navigateTo('/request-workspace')}
                                 className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm transition-all shadow-lg shadow-rose-600/30 cursor-pointer text-center flex items-center justify-center gap-2"
                             >
-                                <span>Book Telemetry Demo</span>
+                                <span>Request Enterprise Workspace</span>
                                 <ArrowRight className="w-4 h-4" />
                             </button>
                         </div>

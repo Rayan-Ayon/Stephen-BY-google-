@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { API_BASE_URL } from '@/src/config/api';
+import {
+    getWorkspaceHeaders,
+    getWorkspaceQueryParams,
+} from '@/workspaceContext';
 
 export interface RewriterHistoryRecord {
     id: string;
@@ -50,9 +55,9 @@ export const AIRewriterHistoryModal: React.FC<AIRewriterHistoryModalProps> = ({
             try {
                 const { data: { session } } = await supabase.auth.getSession();
                 const token = session?.access_token;
-                const API_BASE = (import.meta as any).env?.VITE_API_URL || '';
-                const res = await fetch(`${API_BASE}/api/ielts/writing/history`, {
+                const res = await fetch(`${API_BASE_URL}/api/ielts/writing/history?${getWorkspaceQueryParams()}`, {
                     headers: {
+                        ...getWorkspaceHeaders(),
                         ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
                     },
                 });

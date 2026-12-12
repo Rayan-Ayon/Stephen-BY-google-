@@ -17,7 +17,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { supabase, getAuthErrorMessage } from '../../supabaseClient';
+import { supabase, getAuthErrorMessage, POST_AUTH_REDIRECT_KEY } from '../../supabaseClient';
 import { IeltsDynastyEmblem } from '../Navbar';
 
 export interface StudentAuthCanvasProps {
@@ -67,6 +67,7 @@ export const StudentAuthCanvas: React.FC<StudentAuthCanvasProps> = ({
     setLoading(true);
     setAuthError('');
     try {
+      sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -84,6 +85,7 @@ export const StudentAuthCanvas: React.FC<StudentAuthCanvasProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
     setAuthError('');
     setLoading(true);
 

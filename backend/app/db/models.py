@@ -67,6 +67,8 @@ class IELTSAdvisorConversation(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     conversation_id = Column(String(64), nullable=False, unique=True, index=True)
     user_email = Column(String(255), nullable=False, index=True, default="")
+    org_id = Column(String(64), nullable=True, index=True)
+    workspace_scope = Column(String(32), nullable=False, default="personal", index=True)
     title = Column(String(255), nullable=False, default="New Conversation")
     messages_json = Column(Text, nullable=False, default="[]")
     created_at = Column(DateTime, default=datetime.utcnow)

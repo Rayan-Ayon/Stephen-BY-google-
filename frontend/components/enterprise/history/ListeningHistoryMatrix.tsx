@@ -11,6 +11,7 @@ import {
 } from '../ielts/ieltsShared';
 import ListeningAnalysisModal from '../ielts/ListeningAnalysisModal';
 import { supabase } from '@/lib/supabaseClient';
+import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 
 export interface ListeningHistoryMatrixProps {
     bookFilter?: number;
@@ -48,11 +49,13 @@ export const ListeningHistoryMatrix: React.FC<ListeningHistoryMatrixProps> = ({ 
 
                 const local = readAttempts(userId);
 
-                const { data: dbAttempts } = await supabase
-                    .from('exam_attempts')
-                    .select('*')
-                    .eq('module', 'listening')
-                    .eq('user_id', userId)
+                const { data: dbAttempts } = await applySupabaseWorkspaceFilter(
+                    supabase
+                        .from('exam_attempts')
+                        .select('*')
+                        .eq('module', 'listening')
+                        .eq('user_id', userId)
+                )
                     .order('created_at', { ascending: false })
                     .limit(50);
 

@@ -57,6 +57,12 @@ import { DeleteSpaceModal, ShareSpaceModal } from './modals';
 import { Theme } from '../App';
 import { useWorkspace } from '../workspaceContext';
 import {
+    getPendingInvitesForMe,
+    acceptOrgInvite,
+    type InviteForMe,
+} from '../services/orgService';
+import { toast } from 'sonner';
+import {
     initMockDb,
     getSpaces,
     addSpace,
@@ -120,12 +126,51 @@ const isInstitutionalSpace = (code: string): boolean => {
 };
 
 const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, onExit, userEmail, userId, spaceCode, onLogout }) => {
-    const { activeWorkspace } = useWorkspace();
+    const { activeWorkspace, activeWorkspaceKey, isSwitchingWorkspace } = useWorkspace();
     const isEnterprise = activeWorkspace.type === 'enterprise';
     const [currentView, setCurrentView] = useState(() => initialView === 'add_content' ? 'sandbox' : initialView);
     const [selectedCourse, setSelectedCourse] = useState<HistoryItem | null>(null);
     const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
     const [sidebarMode, setSidebarMode] = useState<'hover' | 'manual'>('hover');
+    const [pendingOrgInvites, setPendingOrgInvites] = useState<InviteForMe[]>([]);
+    const [dismissedInviteBanner, setDismissedInviteBanner] = useState(false);
+    const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
+
+    useEffect(() => {
+        let active = true;
+        if (!userEmail) {
+            setPendingOrgInvites([]);
+            return;
+        }
+        getPendingInvitesForMe()
+            .then((res) => {
+                if (active) {
+                    setPendingOrgInvites(Array.isArray(res?.invitations) ? res.invitations : []);
+                }
+            })
+            .catch(() => {
+                // Silent when unauthenticated or no pending coaching invites
+            });
+        return () => {
+            active = false;
+        };
+    }, [userEmail]);
+
+    const handleAcceptOrgInviteBanner = async (inv: InviteForMe) => {
+        setAcceptingInviteId(inv.id);
+        try {
+            const res = await acceptOrgInvite(inv.token);
+            setPendingOrgInvites((prev) => prev.filter((item) => item.id !== inv.id));
+            window.dispatchEvent(new Event('stephen_org_membership_changed'));
+            toast.success(
+                `Joined ${res.organization?.name || inv.organization_name} — ${res.batch?.name || inv.batch_name}! Your past & future exam history is now synced.`
+            );
+        } catch (err: any) {
+            toast.error(err?.message || 'Unable to accept coaching invitation.');
+        } finally {
+            setAcceptingInviteId(null);
+        }
+    };
 
     // Modals state
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -526,8 +571,74 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             <main className={`flex-1 flex flex-col min-w-0 overflow-hidden ${isExamActive ? 'w-full' : ''}`}>
                 {/* Content Area */}
                 <div className={`flex-1 flex min-h-0 overflow-hidden ${isExamActive ? 'w-full' : ''}`}>
-                    <div className="flex-1 min-w-0 overflow-y-auto w-full">
-                        {renderContent()}
+                    <div className="flex-1 min-w-0 overflow-y-auto w-full relative">
+                        {isSwitchingWorkspace && (
+                            <div className="absolute inset-0 z-40 bg-canvas/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 pointer-events-auto transition-opacity">
+                                <div className="w-9 h-9 rounded-full border-2 border-amber-400/30 border-t-amber-400 animate-spin" />
+                                <div className="text-sm font-semibold text-white">
+                                    Switching to {activeWorkspace.name}...
+                                </div>
+                                <p className="text-xs text-zinc-400">
+                                    Loading isolated telemetry, study plan & exam history
+                                </p>
+                            </div>
+                        )}
+                        <div className="px-4 pt-2 flex items-center justify-end">
+                            <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                                    isEnterprise
+                                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                        : 'bg-white/5 border-white/10 text-zinc-400'
+                                }`}
+                            >
+                                <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                        isEnterprise ? 'bg-amber-400' : 'bg-zinc-500'
+                                    }`}
+                                />
+                                {isEnterprise ? `Synced to ${activeWorkspace.name}` : 'Private Personal Sandbox'}
+                            </span>
+                        </div>
+                        {!isExamActive && !dismissedInviteBanner && pendingOrgInvites.length > 0 && (
+                            <div className="mx-4 mt-3 mb-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                                <div className="text-xs text-emerald-100">
+                                    <span className="font-bold text-emerald-300 mr-1.5">
+                                        Coaching Invitation:
+                                    </span>
+                                    <span>
+                                        You were invited to join{' '}
+                                        <strong>{pendingOrgInvites[0].organization_name}</strong>
+                                        {pendingOrgInvites[0].batch_name
+                                            ? ` (${pendingOrgInvites[0].batch_name})`
+                                            : ''}
+                                        .
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={acceptingInviteId === pendingOrgInvites[0].id}
+                                        onClick={() => handleAcceptOrgInviteBanner(pendingOrgInvites[0])}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs transition-colors disabled:opacity-50"
+                                    >
+                                        {acceptingInviteId === pendingOrgInvites[0].id
+                                            ? 'Joining...'
+                                            : 'Accept & Join'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setDismissedInviteBanner(true)}
+                                        className="px-2 py-1 rounded-lg text-xs text-emerald-300/80 hover:text-white"
+                                        aria-label="Dismiss coaching invite banner"
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                        <div key={activeWorkspaceKey} className="min-h-full">
+                            {renderContent()}
+                        </div>
                     </div>
                 </div>
             </main>

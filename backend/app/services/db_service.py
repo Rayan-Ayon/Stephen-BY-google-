@@ -1,52 +1,54 @@
 import os
 import logging
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 import chromadb
 from dotenv import load_dotenv
 
+_backend_env = Path(__file__).resolve().parent.parent.parent / ".env"
+if _backend_env.is_file():
+    load_dotenv(_backend_env)
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-CHROMA_API_KEY = os.getenv("CHROMA_API_KEY")
-CHROMA_TENANT = os.getenv("CHROMA_TENANT")
-CHROMA_DATABASE = os.getenv("CHROMA_DATABASE")
-
-if not CHROMA_API_KEY:
-    raise ValueError(
-        "CHROMA_API_KEY is not set in environment variables. "
-        "Please add CHROMA_API_KEY to your .env file."
-    )
-
-if not CHROMA_TENANT:
-    raise ValueError(
-        "CHROMA_TENANT is not set in environment variables. "
-        "Please add CHROMA_TENANT to your .env file."
-    )
-
-if not CHROMA_DATABASE:
-    raise ValueError(
-        "CHROMA_DATABASE is not set in environment variables. "
-        "Please add CHROMA_DATABASE to your .env file."
-    )
-
 _client = None
+
+
+def _get_chroma_config():
+    return (
+        os.getenv("CHROMA_API_KEY", ""),
+        os.getenv("CHROMA_TENANT", ""),
+        os.getenv("CHROMA_DATABASE", ""),
+    )
+
+
+if not all(_get_chroma_config()):
+    logger.warning(
+        "ChromaDB credentials (CHROMA_API_KEY, CHROMA_TENANT, CHROMA_DATABASE) are not fully set. "
+        "Video RAG indexing/retrieval will be disabled until configured."
+    )
 
 
 def _get_client() -> chromadb.CloudClient:
     global _client
     if _client is None:
-        logger.info(f"Connecting to Chroma Cloud...")
-        
+        api_key, tenant, database = _get_chroma_config()
+        if not api_key or not tenant or not database:
+            raise RuntimeError(
+                "ChromaDB is not configured: CHROMA_API_KEY, CHROMA_TENANT, and CHROMA_DATABASE are required."
+            )
+        logger.info("Connecting to Chroma Cloud...")
+
         _client = chromadb.CloudClient(
-            api_key=CHROMA_API_KEY,
-            tenant=CHROMA_TENANT,
-            database=CHROMA_DATABASE
+            api_key=api_key,
+            tenant=tenant,
+            database=database,
         )
-        
+
         heartbeat = _client.heartbeat()
         logger.info(f"Connected to Chroma Cloud. Heartbeat: {heartbeat}")
-    
+
     return _client
 
 

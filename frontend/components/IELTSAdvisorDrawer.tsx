@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { supabase } from '@/lib/supabaseClient';
 import {
     ChatMessage,
     ConversationSummary,
@@ -67,6 +68,11 @@ export const IELTSAdvisorDrawer: React.FC<IELTSAdvisorDrawerProps> = ({
 
     const loadConversations = async () => {
         try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session?.access_token) {
+                setConversations([]);
+                return;
+            }
             setIsLoadingHistory(true);
             const list = await fetchConversations(userEmail);
             setConversations(list);
