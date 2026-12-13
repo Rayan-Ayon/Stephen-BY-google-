@@ -1,33 +1,33 @@
 import React, { useState, useRef, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
     Sparkles,
     PenTool,
     FileText,
     CheckCircle2,
-    AlertCircle,
     ArrowRight,
     Upload,
     Camera,
     Copy,
     Download,
-    ExternalLink,
-    ChevronDown,
-    ChevronUp,
     Zap,
     Check,
-    HelpCircle,
     X,
-    Maximize2,
     RefreshCw,
-    Layers,
-    SlidersHorizontal,
     BookOpen,
     Eye,
     TrendingUp,
     ShieldCheck,
-    MessageSquare,
-    Info
+    Info,
+    History,
 } from 'lucide-react';
+import {
+    STUDY_SPRING,
+    STUDY_TAB_SPRING,
+    StudyAmbientField,
+    StudyGlassCard,
+    StudySquircle,
+} from './shared/StudyGlassPrimitives';
 import { toast } from 'sonner';
 import { supabase } from '@/supabaseClient';
 import AIRewriterHistoryModal, { RewriterHistoryRecord } from './enterprise/writing/AIRewriterHistoryModal';
@@ -167,6 +167,14 @@ export const AIRewriterView: React.FC<AIRewriterViewProps> = ({ userEmail, onNav
 
     // History Modal State
     const [showHistoryModal, setShowHistoryModal] = useState(false);
+    const [copiedTag, setCopiedTag] = useState<string | null>(null);
+
+    const triggerCopyFeedback = (tag: string) => {
+        setCopiedTag(tag);
+        window.setTimeout(() => {
+            setCopiedTag((prev) => (prev === tag ? null : prev));
+        }, 1600);
+    };
 
     const handleLoadFromHistory = (item: any) => {
         if (item.task_type) {
@@ -426,738 +434,928 @@ export const AIRewriterView: React.FC<AIRewriterViewProps> = ({ userEmail, onNav
     };
 
     return (
-        <div className="min-h-screen bg-[#0D0F12] text-neutral-200 font-sans p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
-            {/* Hidden file inputs */}
-            <input
-                type="file"
-                ref={fileInputRef}
-                accept="image/*"
-                className="hidden"
-                onChange={handleOCRFileUpload}
-            />
-            <input
-                type="file"
-                ref={chartInputRef}
-                accept="image/*"
-                className="hidden"
-                onChange={handleChartImageUpload}
-            />
+        <div className="study-shell min-h-screen text-zinc-200 font-sans p-4 sm:p-6 lg:p-8">
+            <StudyAmbientField />
 
-            {/* ══════════════════════════════════════════════════════════════════════
-                1. TOP BAR: TITLE, STATUS & GLOBAL CONTROLS
-               ══════════════════════════════════════════════════════════════════════ */}
-            <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-[#222732]">
-                <div className="space-y-1">
-                    <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-500 shadow-[0_0_15px_rgba(225,29,72,0.2)]">
-                            <PenTool className="w-5 h-5" />
+            <div className="relative z-10 space-y-6 max-w-7xl mx-auto">
+                {/* Hidden file inputs */}
+                <input
+                    type="file"
+                    ref={fileInputRef}
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleOCRFileUpload}
+                />
+                <input
+                    type="file"
+                    ref={chartInputRef}
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleChartImageUpload}
+                />
+
+                {/* ══════════════════════════════════════════════════════════════════════
+                    1. TOP BAR: TITLE, STATUS & GLOBAL CONTROLS
+                   ══════════════════════════════════════════════════════════════════════ */}
+                <header className="study-glass-floating rounded-[22px] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <StudySquircle tone="amber" size="md">
+                                <PenTool className="w-4 h-4" strokeWidth={1.75} />
+                            </StudySquircle>
+                            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+                                IELTS Writing Studio
+                            </h1>
+                            <span className="study-glass-well inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-medium tracking-wide text-emerald-300">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                MULTIMODAL GEMINI 2.0 FLASH
+                            </span>
                         </div>
-                        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-                            IELTS Writing Studio
-                        </h1>
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-medium tracking-wide bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                            MULTIMODAL GEMINI 2.0 FLASH
-                        </span>
+                        <p className="text-xs text-zinc-400">
+                            Cambridge 4-Pillar Diagnostic Engine · Interactive Redline Diff · Multimodal Band 9.0 Synthesis
+                        </p>
                     </div>
-                    <p className="text-xs text-neutral-400">
-                        Cambridge 4-Pillar Diagnostic Engine • Interactive Redline Diff • Multimodal Band 9.0 Synthesis
-                    </p>
+
+                    {/* Right controls: Task and Band dials */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        {/* Task Selector */}
+                        <div className="study-glass-well p-1 rounded-full flex items-center gap-1 text-xs" role="tablist">
+                            {[
+                                { id: 'academic_task1' as TaskType, label: 'Academic Task 1' },
+                                { id: 'gt_task1' as TaskType, label: 'GT Task 1' },
+                                { id: 'task2' as TaskType, label: 'Task 2 Essay' },
+                            ].map((t) => {
+                                const active = taskType === t.id;
+                                return (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => { setTaskType(t.id); setDiagnosticResult(null); }}
+                                        className={`relative px-3 py-1.5 rounded-full font-semibold transition-colors cursor-pointer z-10 ${
+                                            active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {active && (
+                                            <motion.span
+                                                layoutId="rewriterTaskPill"
+                                                transition={STUDY_TAB_SPRING}
+                                                className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                                            />
+                                        )}
+                                        <span>{t.label}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {/* Target Band Dial */}
+                        <div className="study-glass-well p-1 rounded-full flex items-center gap-1 text-xs" role="tablist">
+                            <span className="text-[10px] uppercase font-mono text-zinc-500 px-2 font-semibold">Target</span>
+                            {(['7.0', '8.0', '9.0'] as TargetBand[]).map((b) => {
+                                const active = targetBand === b;
+                                return (
+                                    <button
+                                        key={b}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => setTargetBand(b)}
+                                        className={`relative px-2.5 py-1.5 rounded-full font-mono text-xs font-semibold transition-colors cursor-pointer tabular-nums z-10 ${
+                                            active ? 'text-amber-200' : 'text-zinc-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {active && (
+                                            <motion.span
+                                                layoutId="rewriterBandPill"
+                                                transition={STUDY_TAB_SPRING}
+                                                className="absolute inset-0 rounded-full bg-amber-500/20 border border-amber-500/40 -z-10"
+                                            />
+                                        )}
+                                        <span>{b === '9.0' ? '9.0 Benchmark' : `Band ${b}`}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {/* Rewriter History Button */}
+                        <button
+                            type="button"
+                            onClick={() => setShowHistoryModal(true)}
+                            className="study-glass-well hover:border-white/20 px-3.5 py-2 rounded-[14px] text-xs font-semibold text-zinc-200 hover:text-white transition-colors flex items-center gap-2 cursor-pointer"
+                        >
+                            <History className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+                            <span>Rewriter History</span>
+                        </button>
+                    </div>
+                </header>
+
+                {/* ══════════════════════════════════════════════════════════════════════
+                    2. WORKSPACE MODE SWITCHER (MODE A vs MODE B)
+                   ══════════════════════════════════════════════════════════════════════ */}
+                <div className="flex justify-center">
+                    <div className="study-glass-well p-1.5 rounded-full inline-flex items-center gap-1.5" role="tablist">
+                        {[
+                            { id: 'rewrite' as StudioMode, label: 'Mode A: Rewrite & Diagnostic Studio', icon: Zap },
+                            { id: 'generate' as StudioMode, label: 'Mode B: Band 9 Model Answer Generator', icon: Sparkles },
+                        ].map((m) => {
+                            const Icon = m.icon;
+                            const active = mode === m.id;
+                            return (
+                                <button
+                                    key={m.id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={active}
+                                    onClick={() => setMode(m.id)}
+                                    className={`relative flex items-center gap-2 px-5 py-2 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer z-10 ${
+                                        active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                                    }`}
+                                >
+                                    {active && (
+                                        <motion.span
+                                            layoutId="rewriterModePill"
+                                            transition={STUDY_TAB_SPRING}
+                                            className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                                        />
+                                    )}
+                                    <Icon className={`w-4 h-4 ${active ? 'text-amber-600' : 'text-zinc-400'}`} strokeWidth={1.75} />
+                                    <span>{m.label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
                 </div>
 
-                {/* Right controls: Task and Band dials */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Task Selector */}
-                    <div className="bg-[#15181E] border border-[#222732] p-1 rounded-xl flex items-center gap-1 text-xs">
-                        <button
-                            onClick={() => { setTaskType('academic_task1'); setDiagnosticResult(null); }}
-                            className={`px-3 py-1.5 rounded-lg font-medium transition-all ${
-                                taskType === 'academic_task1'
-                                    ? 'bg-rose-500 text-white shadow-sm'
-                                    : 'text-neutral-400 hover:text-white hover:bg-neutral-800/40'
-                            }`}
+                {/* ══════════════════════════════════════════════════════════════════════
+                    3. MODE A: REWRITE & DIAGNOSTIC STUDIO
+                   ══════════════════════════════════════════════════════════════════════ */}
+                <AnimatePresence mode="wait">
+                    {mode === 'rewrite' && (
+                        <motion.div
+                            key="mode-rewrite"
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            transition={STUDY_SPRING}
+                            className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start"
                         >
-                            Academic Task 1
-                        </button>
-                        <button
-                            onClick={() => { setTaskType('gt_task1'); setDiagnosticResult(null); }}
-                            className={`px-3 py-1.5 rounded-lg font-medium transition-all ${
-                                taskType === 'gt_task1'
-                                    ? 'bg-rose-500 text-white shadow-sm'
-                                    : 'text-neutral-400 hover:text-white hover:bg-neutral-800/40'
-                            }`}
-                        >
-                            GT Task 1
-                        </button>
-                        <button
-                            onClick={() => { setTaskType('task2'); setDiagnosticResult(null); }}
-                            className={`px-3 py-1.5 rounded-lg font-medium transition-all ${
-                                taskType === 'task2'
-                                    ? 'bg-rose-500 text-white shadow-sm'
-                                    : 'text-neutral-400 hover:text-white hover:bg-neutral-800/40'
-                            }`}
-                        >
-                            Task 2 Essay
-                        </button>
-                    </div>
+                            {/* LEFT PANE: INPUT & SOURCE TELEMETRY */}
+                            <StudyGlassCard className="p-5 space-y-4 flex flex-col justify-between min-h-[640px]">
+                                <div className="space-y-3.5">
+                                    {/* Header row */}
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                        <div className="flex items-center gap-2.5">
+                                            <StudySquircle tone="amber" size="sm">
+                                                <FileText className="w-4 h-4" strokeWidth={1.75} />
+                                            </StudySquircle>
+                                            <h2 className="text-xs font-bold text-white uppercase tracking-wider">
+                                                Candidate Draft Script
+                                            </h2>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => fileInputRef.current?.click()}
+                                                disabled={isScanningOCR}
+                                                className="study-glass-well hover:border-white/20 text-xs flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-zinc-200 hover:text-white transition-colors cursor-pointer"
+                                                title="Scan photo of handwritten IELTS paper sheet"
+                                            >
+                                                <Camera className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+                                                <span>{isScanningOCR ? 'Transcribing...' : 'Scan Handwritten Script'}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleLoadSample(taskType)}
+                                                className="text-xs text-amber-400 hover:text-amber-300 font-semibold px-2.5 py-1.5 transition-colors cursor-pointer"
+                                            >
+                                                Try Sample
+                                            </button>
+                                        </div>
+                                    </div>
 
-                    {/* Target Band Dial */}
-                    <div className="bg-[#15181E] border border-[#222732] p-1 rounded-xl flex items-center gap-1 text-xs">
-                        <span className="text-[10px] uppercase font-mono text-neutral-500 px-2 font-semibold">Target</span>
-                        {(['7.0', '8.0', '9.0'] as TargetBand[]).map((b) => (
-                            <button
-                                key={b}
-                                onClick={() => setTargetBand(b)}
-                                className={`px-2.5 py-1.5 rounded-lg font-mono text-xs font-semibold transition-all ${
-                                    targetBand === b
-                                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                        : 'text-neutral-400 hover:text-white'
+                                    {/* Rich Editor Canvas */}
+                                    <div className="study-glass-well relative rounded-[16px] overflow-hidden focus-within:border-amber-500/45 transition-colors">
+                                        <textarea
+                                            value={inputText}
+                                            onChange={(e) => {
+                                                setInputText(e.target.value);
+                                                if (diagnosticResult) setDiagnosticResult(null);
+                                            }}
+                                            placeholder={`Paste or draft your ${taskType.replace('_', ' ')} essay here... (Minimum ${minWords} words required)`}
+                                            className="w-full h-[400px] p-4 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 bg-transparent resize-none focus:outline-none leading-relaxed study-scrollbar"
+                                            spellCheck={false}
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Real-time Telemetry Bar */}
+                                <div className="space-y-4 pt-3 border-t border-white/[0.07]">
+                                    <div className="grid grid-cols-3 gap-3 text-center">
+                                        {/* Word Count Dial */}
+                                        <div className="study-glass-well rounded-[14px] p-2.5">
+                                            <p className="text-[10px] font-mono uppercase text-zinc-400">Word Count</p>
+                                            <p
+                                                className={`text-base font-bold font-mono mt-0.5 tabular-nums ${
+                                                    isWordCountSufficient ? 'text-emerald-400' : 'text-amber-400'
+                                                }`}
+                                            >
+                                                {wordCount} <span className="text-xs text-zinc-400">/ {minWords}</span>
+                                            </p>
+                                            <p className="text-[10px] text-zinc-400 mt-0.5">
+                                                {isWordCountSufficient ? 'Clears threshold' : 'Below minimum'}
+                                            </p>
+                                        </div>
+
+                                        {/* Lexical Sophistication Index */}
+                                        <div className="study-glass-well rounded-[14px] p-2.5">
+                                            <p className="text-[10px] font-mono uppercase text-zinc-400">Lexical Index</p>
+                                            <p className="text-base font-bold font-mono text-sky-300 mt-0.5 tabular-nums">
+                                                {lexicalIndex}%
+                                            </p>
+                                            <p className="text-[10px] text-zinc-400 mt-0.5">C1/C2 density</p>
+                                        </div>
+
+                                        {/* Sentence Complexity */}
+                                        <div className="study-glass-well rounded-[14px] p-2.5">
+                                            <p className="text-[10px] font-mono uppercase text-zinc-400">Complexity</p>
+                                            <p className="text-base font-bold font-mono text-amber-300 mt-0.5 tabular-nums">
+                                                {sentenceComplexity}%
+                                            </p>
+                                            <p className="text-[10px] text-zinc-400 mt-0.5">Complex vs simple</p>
+                                        </div>
+                                    </div>
+
+                                    {/* Action Button */}
+                                    <motion.button
+                                        type="button"
+                                        whileTap={{ scale: 0.985 }}
+                                        transition={STUDY_SPRING}
+                                        onClick={handleRunDiagnostic}
+                                        disabled={isAnalyzing || !inputText.trim()}
+                                        className={`w-full py-3.5 px-6 rounded-[14px] font-bold text-sm text-[#090A0E] bg-[#FAFAFA] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 tracking-wide shadow-sm cursor-pointer ${
+                                            isAnalyzing ? 'study-thinking-shimmer' : ''
+                                        }`}
+                                    >
+                                        {isAnalyzing ? (
+                                            <>
+                                                <RefreshCw className="w-4 h-4 animate-spin text-[#090A0E]" strokeWidth={2} />
+                                                <span>Auditing Cambridge Band Descriptors...</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Zap className="w-4 h-4 text-amber-600" strokeWidth={2} />
+                                                <span>Rewrite &amp; Diagnostic Audit</span>
+                                            </>
+                                        )}
+                                    </motion.button>
+                                </div>
+                            </StudyGlassCard>
+
+                            {/* RIGHT PANE: 4-PILLAR SCORECARD & INTERACTIVE DIFF VIEWER */}
+                            <StudyGlassCard
+                                className={`p-5 space-y-5 min-h-[640px] ${
+                                    isAnalyzing ? 'study-thinking-shimmer' : ''
                                 }`}
                             >
-                                {b === '9.0' ? '9.0 Benchmark' : `Band ${b}`}
-                            </button>
-                        ))}
-                    </div>
-
-                    {/* Rewriter History Button */}
-                    <button
-                        onClick={() => setShowHistoryModal(true)}
-                        className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#141519] text-zinc-200 hover:text-white border border-zinc-800 hover:border-zinc-700 transition-all flex items-center gap-2 shadow-sm"
-                    >
-                        <span>📜</span>
-                        Rewriter History
-                    </button>
-                </div>
-            </header>
-
-            {/* ══════════════════════════════════════════════════════════════════════
-                2. WORKSPACE MODE SWITCHER (MODE A vs MODE B)
-               ══════════════════════════════════════════════════════════════════════ */}
-            <div className="flex justify-center">
-                <div className="bg-[#15181E] p-1.5 rounded-2xl border border-[#222732] inline-flex items-center gap-2 shadow-inner">
-                    <button
-                        onClick={() => setMode('rewrite')}
-                        className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
-                            mode === 'rewrite'
-                                ? 'bg-gradient-to-r from-rose-600 to-rose-500 text-white shadow-lg shadow-rose-950/40'
-                                : 'text-neutral-400 hover:text-white'
-                        }`}
-                    >
-                        <Zap className="w-4 h-4" />
-                        Mode A: Rewrite & Diagnostic Studio
-                    </button>
-                    <button
-                        onClick={() => setMode('generate')}
-                        className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
-                            mode === 'generate'
-                                ? 'bg-gradient-to-r from-rose-600 to-rose-500 text-white shadow-lg shadow-rose-950/40'
-                                : 'text-neutral-400 hover:text-white'
-                        }`}
-                    >
-                        <Sparkles className="w-4 h-4" />
-                        Mode B: Band 9 Model Answer Generator
-                    </button>
-                </div>
-            </div>
-
-            {/* ══════════════════════════════════════════════════════════════════════
-                3. MODE A: REWRITE & DIAGNOSTIC STUDIO
-               ══════════════════════════════════════════════════════════════════════ */}
-            {mode === 'rewrite' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                    {/* LEFT PANE: INPUT & SOURCE TELEMETRY */}
-                    <section className="bg-[#15181E] border border-[#222732] rounded-2xl p-5 space-y-4 shadow-xl flex flex-col justify-between min-h-[640px]">
-                        <div className="space-y-3">
-                            {/* Header row */}
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <FileText className="w-4 h-4 text-rose-400" />
-                                    <h2 className="text-sm font-bold text-white uppercase tracking-wider">Candidate Draft Script</h2>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        onClick={() => fileInputRef.current?.click()}
-                                        disabled={isScanningOCR}
-                                        className="text-xs flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 transition"
-                                        title="Scan photo of handwritten IELTS paper sheet"
-                                    >
-                                        <Camera className="w-3.5 h-3.5 text-rose-400" />
-                                        <span>{isScanningOCR ? 'Transcribing...' : 'Scan Handwritten Script'}</span>
-                                    </button>
-                                    <button
-                                        onClick={() => handleLoadSample(taskType)}
-                                        className="text-xs text-rose-400 hover:text-rose-300 font-medium px-2 py-1 transition"
-                                    >
-                                        Try Sample
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Rich Editor Canvas with Line Numbers */}
-                            <div className="relative rounded-xl border border-[#222732] bg-[#0D0F12] overflow-hidden focus-within:border-rose-500/50 transition">
-                                <textarea
-                                    value={inputText}
-                                    onChange={(e) => {
-                                        setInputText(e.target.value);
-                                        if (diagnosticResult) setDiagnosticResult(null);
-                                    }}
-                                    placeholder={`Paste or draft your ${taskType.replace('_', ' ')} essay here... (Minimum ${minWords} words required)`}
-                                    className="w-full h-[400px] p-4 text-sm font-mono text-neutral-200 placeholder:text-neutral-600 bg-transparent resize-none focus:outline-none leading-relaxed"
-                                    spellCheck={false}
-                                />
-                            </div>
-                        </div>
-
-                        {/* Real-time Telemetry Bar */}
-                        <div className="space-y-4 pt-3 border-t border-[#222732]">
-                            <div className="grid grid-cols-3 gap-3 text-center">
-                                {/* Word Count Dial */}
-                                <div className="bg-[#0D0F12] border border-[#222732] rounded-xl p-2.5">
-                                    <p className="text-[10px] font-mono uppercase text-neutral-400">Word Count Pacing</p>
-                                    <p className={`text-base font-bold font-mono mt-0.5 ${
-                                        isWordCountSufficient ? 'text-emerald-400' : 'text-amber-400'
-                                    }`}>
-                                        {wordCount} <span className="text-xs text-neutral-400">/ {minWords} min</span>
-                                    </p>
-                                    <p className="text-[9px] text-neutral-400 mt-0.5">
-                                        {isWordCountSufficient ? '✓ Clears threshold' : '⚠ Penalty risk'}
-                                    </p>
-                                </div>
-
-                                {/* Lexical Sophistication Index */}
-                                <div className="bg-[#0D0F12] border border-[#222732] rounded-xl p-2.5">
-                                    <p className="text-[10px] font-mono uppercase text-neutral-400">Lexical Index</p>
-                                    <p className="text-base font-bold font-mono text-cyan-400 mt-0.5">
-                                        {lexicalIndex}%
-                                    </p>
-                                    <p className="text-[9px] text-neutral-400 mt-0.5">C1/C2 Academic density</p>
-                                </div>
-
-                                {/* Sentence Complexity */}
-                                <div className="bg-[#0D0F12] border border-[#222732] rounded-xl p-2.5">
-                                    <p className="text-[10px] font-mono uppercase text-neutral-400">Complexity Ratio</p>
-                                    <p className="text-base font-bold font-mono text-violet-400 mt-0.5">
-                                        {sentenceComplexity}%
-                                    </p>
-                                    <p className="text-[9px] text-neutral-400 mt-0.5">Complex vs simple</p>
-                                </div>
-                            </div>
-
-                            {/* Action Button */}
-                            <button
-                                onClick={handleRunDiagnostic}
-                                disabled={isAnalyzing || !inputText.trim()}
-                                className="w-full py-3.5 px-6 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-rose-600 via-rose-500 to-rose-600 hover:from-rose-500 hover:to-rose-600 disabled:opacity-40 disabled:cursor-not-allowed shadow-[0_0_25px_rgba(225,29,72,0.35)] transition-all flex items-center justify-center gap-2 tracking-wide"
-                            >
-                                {isAnalyzing ? (
-                                    <>
-                                        <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                                        <span>Auditing Cambridge Band Descriptors...</span>
-                                    </>
-                                ) : (
-                                    <>
-                                        <Zap className="w-4 h-4 text-white" />
-                                        <span>⚡ Rewrite & Diagnostic Audit</span>
-                                    </>
-                                )}
-                            </button>
-                        </div>
-                    </section>
-
-                    {/* RIGHT PANE: 4-PILLAR SCORECARD & INTERACTIVE DIFF VIEWER */}
-                    <section className="bg-[#15181E] border border-[#222732] rounded-2xl p-5 space-y-5 shadow-xl min-h-[640px]">
-                        {!diagnosticResult ? (
-                            /* Empty State */
-                            <div className="h-[580px] flex flex-col items-center justify-center text-center p-8 border border-dashed border-[#222732] rounded-xl bg-[#0D0F12]/60">
-                                <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400 mb-4 shadow-[0_0_20px_rgba(225,29,72,0.15)]">
-                                    <PenTool className="w-8 h-8" />
-                                </div>
-                                <h3 className="text-lg font-bold text-white">Examiner Diagnostic Studio Ready</h3>
-                                <p className="text-xs text-neutral-400 max-w-sm mt-1.5 leading-relaxed">
-                                    Paste your essay on the left and run the audit to receive the official Cambridge 4-pillar scorecard, side-by-side redline diffs, and Band 9 upgrades.
-                                </p>
-                                <button
-                                    onClick={() => handleLoadSample(taskType)}
-                                    className="mt-5 text-xs font-semibold px-4 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-rose-400 border border-[#222732] transition"
-                                >
-                                    Load Cambridge Sample Essay
-                                </button>
-                            </div>
-                        ) : (
-                            /* Evaluated State */
-                            <div className="space-y-6">
-                                {/* Cambridge 4-Pillar Scorecard Header */}
-                                <div className="p-4 rounded-xl bg-[#0D0F12] border border-[#222732] flex items-center justify-between">
-                                    <div>
-                                        <p className="text-[10px] font-mono uppercase text-neutral-400 font-semibold tracking-wider">
-                                            Predicted Overall IELTS Band
+                                {!diagnosticResult ? (
+                                    /* Empty / Thinking State */
+                                    <div className="study-glass-well h-[590px] flex flex-col items-center justify-center text-center p-8 border-dashed rounded-[16px]">
+                                        <StudySquircle tone="amber" size="lg" className="mb-4">
+                                            <PenTool className="w-5 h-5" strokeWidth={1.75} />
+                                        </StudySquircle>
+                                        <h3 className="text-lg font-bold text-white">
+                                            {isAnalyzing ? 'Evaluating Script Against Band Descriptors...' : 'Examiner Diagnostic Studio Ready'}
+                                        </h3>
+                                        <p className="text-xs text-zinc-400 max-w-sm mt-1.5 leading-relaxed">
+                                            {isAnalyzing
+                                                ? 'Synthesizing 4-pillar scores, examiner rationale, and Band 9 lexical upgrades.'
+                                                : 'Paste your essay on the left and run the audit to receive the official Cambridge 4-pillar scorecard, side-by-side redline diffs, and Band 9 upgrades.'}
                                         </p>
-                                        <div className="flex items-baseline gap-2 mt-0.5">
-                                            <span className="text-3xl font-extrabold font-mono text-white">
-                                                Band {diagnosticResult.overall_band.toFixed(1)}
-                                            </span>
-                                            <span className="text-xs text-neutral-400">/ 9.0</span>
-                                        </div>
-                                    </div>
-                                    <div className="text-right space-y-1">
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                                            <TrendingUp className="w-3.5 h-3.5" />
-                                            +{(9.0 - diagnosticResult.overall_band).toFixed(1)} Band Uplift Potential
-                                        </span>
-                                        <p className="text-[10px] text-neutral-400">Targeting {targetBand} Benchmark</p>
-                                    </div>
-                                </div>
-
-                                {/* 4 Cambridge Criteria Metric Tiles */}
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                    {[
-                                        {
-                                            key: 'tr',
-                                            label: taskType === 'task2' ? 'Task Response (TR)' : 'Task Achievement (TA)',
-                                            color: 'text-rose-400 border-rose-500/30 bg-rose-500/5',
-                                            criterion: diagnosticResult.criteria_scores.tr
-                                        },
-                                        {
-                                            key: 'cc',
-                                            label: 'Coherence & Cohesion (CC)',
-                                            color: 'text-cyan-400 border-cyan-500/30 bg-cyan-500/5',
-                                            criterion: diagnosticResult.criteria_scores.cc
-                                        },
-                                        {
-                                            key: 'lr',
-                                            label: 'Lexical Resource (LR)',
-                                            color: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/5',
-                                            criterion: diagnosticResult.criteria_scores.lr
-                                        },
-                                        {
-                                            key: 'gra',
-                                            label: 'Grammatical Range (GRA)',
-                                            color: 'text-violet-400 border-violet-500/30 bg-violet-500/5',
-                                            criterion: diagnosticResult.criteria_scores.gra
-                                        }
-                                    ].map((col) => (
-                                        <div
-                                            key={col.key}
-                                            className={`p-3 rounded-xl border ${col.color} space-y-1`}
-                                        >
-                                            <div className="flex items-center justify-between">
-                                                <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-400">
-                                                    {col.key.toUpperCase()}
-                                                </span>
-                                                <span className="text-sm font-bold font-mono text-white">
-                                                    {col.criterion.score.toFixed(1)}
-                                                </span>
-                                            </div>
-                                            <p className="text-[11px] font-semibold text-neutral-200 line-clamp-1">{col.label}</p>
-                                            <p className="text-[10px] text-neutral-400 line-clamp-2 leading-relaxed">
-                                                {col.criterion.feedback}
-                                            </p>
-                                        </div>
-                                    ))}
-                                </div>
-
-                                {/* Interactive Redline / Diff View Toolbar */}
-                                <div className="space-y-3">
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2">
-                                            <Eye className="w-4 h-4 text-emerald-400" />
-                                            <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300">
-                                                Examiner Redline & Diff Engine
-                                            </h3>
-                                        </div>
-                                        {/* Toggle Diff Modes */}
-                                        <div className="bg-[#0D0F12] border border-[#222732] p-1 rounded-xl flex items-center gap-1 text-[11px]">
+                                        {!isAnalyzing && (
                                             <button
-                                                onClick={() => setDiffDisplayMode('unified')}
-                                                className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                                                    diffDisplayMode === 'unified'
-                                                        ? 'bg-neutral-800 text-white shadow'
-                                                        : 'text-neutral-400 hover:text-white'
-                                                }`}
+                                                type="button"
+                                                onClick={() => handleLoadSample(taskType)}
+                                                className="mt-5 text-xs font-semibold px-4 py-2 rounded-[12px] bg-[#FAFAFA] hover:bg-white text-[#090A0E] transition-colors cursor-pointer"
                                             >
-                                                Unified Redline
+                                                Load Cambridge Sample Essay
                                             </button>
-                                            <button
-                                                onClick={() => setDiffDisplayMode('side_by_side')}
-                                                className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                                                    diffDisplayMode === 'side_by_side'
-                                                        ? 'bg-neutral-800 text-white shadow'
-                                                        : 'text-neutral-400 hover:text-white'
-                                                }`}
-                                            >
-                                                Side-by-Side Diff
-                                            </button>
-                                            <button
-                                                onClick={() => setDiffDisplayMode('clean')}
-                                                className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                                                    diffDisplayMode === 'clean'
-                                                        ? 'bg-neutral-800 text-white shadow'
-                                                        : 'text-neutral-400 hover:text-white'
-                                                }`}
-                                            >
-                                                Clean Band 9 Polish
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {/* Diff Container */}
-                                    <div className="p-4 rounded-xl bg-[#0D0F12] border border-[#222732] text-sm leading-relaxed max-h-[300px] overflow-y-auto">
-                                        {diffDisplayMode === 'unified' && (
-                                            <div className="whitespace-pre-wrap font-sans">
-                                                {diagnosticResult.diff_chunks.map((chunk, idx) => {
-                                                    if (chunk.type === 'removed') {
-                                                        return (
-                                                            <span
-                                                                key={idx}
-                                                                onClick={() => setActiveInspectionIndex(activeInspectionIndex === idx ? null : idx)}
-                                                                className="cursor-pointer bg-rose-500/15 text-rose-400 line-through px-1 rounded mx-0.5 hover:bg-rose-500/30 transition"
-                                                                title={chunk.explanation || "Click to view examiner rationale"}
-                                                            >
-                                                                {chunk.text}
-                                                            </span>
-                                                        );
-                                                    }
-                                                    if (chunk.type === 'added') {
-                                                        return (
-                                                            <span
-                                                                key={idx}
-                                                                onClick={() => setActiveInspectionIndex(activeInspectionIndex === idx ? null : idx)}
-                                                                className="cursor-pointer bg-emerald-500/20 text-emerald-300 font-medium px-1 rounded mx-0.5 border-b border-emerald-500 hover:bg-emerald-500/30 transition"
-                                                                title={chunk.explanation || "Click to view examiner rationale"}
-                                                            >
-                                                                {chunk.text}
-                                                            </span>
-                                                        );
-                                                    }
-                                                    return <span key={idx} className="text-neutral-300">{chunk.text}</span>;
-                                                })}
-                                            </div>
                                         )}
-
-                                        {diffDisplayMode === 'side_by_side' && (
-                                            <div className="grid grid-cols-2 gap-4 text-xs font-mono leading-relaxed">
-                                                <div className="p-2.5 rounded-lg bg-neutral-900/60 border border-neutral-800 space-y-1">
-                                                    <p className="text-[10px] uppercase font-bold text-rose-400 pb-1 border-b border-neutral-800">Original Draft</p>
-                                                    <p className="text-neutral-400 whitespace-pre-wrap">{inputText}</p>
-                                                </div>
-                                                <div className="p-2.5 rounded-lg bg-emerald-950/20 border border-emerald-900/40 space-y-1">
-                                                    <p className="text-[10px] uppercase font-bold text-emerald-400 pb-1 border-b border-emerald-900/40">Band 9.0 Benchmark Polish</p>
-                                                    <p className="text-neutral-200 whitespace-pre-wrap">{diagnosticResult.band_9_full_text}</p>
+                                    </div>
+                                ) : (
+                                    /* Evaluated State */
+                                    <div className="space-y-5">
+                                        {/* Cambridge 4-Pillar Scorecard Header */}
+                                        <div className="study-glass-well p-4 rounded-[16px] flex items-center justify-between gap-4">
+                                            <div>
+                                                <p className="text-[10px] font-mono uppercase text-zinc-400 font-semibold tracking-wider">
+                                                    Predicted Overall IELTS Band
+                                                </p>
+                                                <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
+                                                    <span className="text-3xl font-extrabold font-mono text-white">
+                                                        Band {diagnosticResult.overall_band.toFixed(1)}
+                                                    </span>
+                                                    <span className="text-xs text-zinc-400">/ 9.0</span>
                                                 </div>
                                             </div>
-                                        )}
-
-                                        {diffDisplayMode === 'clean' && (
-                                            <div className="space-y-3">
-                                                <div className="flex items-center justify-between text-xs text-neutral-400 pb-2 border-b border-neutral-800">
-                                                    <span className="font-mono text-emerald-400 font-semibold">Band 9.0 Exemplar Text</span>
-                                                    <button
-                                                        onClick={() => handleCopyFullText(diagnosticResult.band_9_full_text)}
-                                                        className="flex items-center gap-1 text-rose-400 hover:text-rose-300"
-                                                    >
-                                                        <Copy className="w-3.5 h-3.5" />
-                                                        Copy Polish
-                                                    </button>
-                                                </div>
-                                                <p className="whitespace-pre-wrap text-neutral-200 text-sm leading-relaxed">
-                                                    {diagnosticResult.band_9_full_text}
+                                            <div className="text-right space-y-1">
+                                                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35 tabular-nums">
+                                                    <TrendingUp className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                    +{(9.0 - diagnosticResult.overall_band).toFixed(1)} Band Uplift Potential
+                                                </span>
+                                                <p className="text-[10px] text-zinc-400 tabular-nums">
+                                                    Targeting {targetBand} Benchmark
                                                 </p>
                                             </div>
-                                        )}
-                                    </div>
+                                        </div>
 
-                                    {/* Click-to-inspect Examiner Rationale Popover */}
-                                    {activeInspectionIndex !== null && diagnosticResult.diff_chunks[activeInspectionIndex] && (
-                                        <div className="p-3.5 rounded-xl bg-neutral-900 border border-rose-500/40 shadow-lg text-xs space-y-1.5 animate-in fade-in">
-                                            <div className="flex items-center justify-between">
-                                                <div className="flex items-center gap-1.5 text-rose-400 font-semibold">
-                                                    <Info className="w-3.5 h-3.5" />
-                                                    <span>Examiner Scoring Rationale</span>
-                                                </div>
-                                                <button
-                                                    onClick={() => setActiveInspectionIndex(null)}
-                                                    className="text-neutral-500 hover:text-white"
+                                        {/* 4 Cambridge Criteria Metric Tiles */}
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                            {[
+                                                {
+                                                    key: 'tr',
+                                                    label: taskType === 'task2' ? 'Task Response (TR)' : 'Task Achievement (TA)',
+                                                    borderClass: 'border-amber-500/25 bg-amber-500/[0.06]',
+                                                    criterion: diagnosticResult.criteria_scores.tr,
+                                                },
+                                                {
+                                                    key: 'cc',
+                                                    label: 'Coherence & Cohesion (CC)',
+                                                    borderClass: 'border-sky-500/25 bg-sky-500/[0.06]',
+                                                    criterion: diagnosticResult.criteria_scores.cc,
+                                                },
+                                                {
+                                                    key: 'lr',
+                                                    label: 'Lexical Resource (LR)',
+                                                    borderClass: 'border-emerald-500/25 bg-emerald-500/[0.06]',
+                                                    criterion: diagnosticResult.criteria_scores.lr,
+                                                },
+                                                {
+                                                    key: 'gra',
+                                                    label: 'Grammatical Range (GRA)',
+                                                    borderClass: 'border-slate-400/25 bg-slate-400/[0.06]',
+                                                    criterion: diagnosticResult.criteria_scores.gra,
+                                                },
+                                            ].map((col) => (
+                                                <div
+                                                    key={col.key}
+                                                    className={`p-3 rounded-[14px] border ${col.borderClass} space-y-1`}
                                                 >
-                                                    <X className="w-3.5 h-3.5" />
-                                                </button>
-                                            </div>
-                                            <p className="text-neutral-300 leading-relaxed">
-                                                {diagnosticResult.diff_chunks[activeInspectionIndex].explanation ||
-                                                 "This lexical revision transforms informal colloquial phrasing into authentic academic collocations to elevate Lexical Resource and Grammatical Accuracy."}
-                                            </p>
-                                        </div>
-                                    )}
-                                </div>
-
-                                {/* Examiner Collocations & Phrasal Bank */}
-                                <div className="p-4 rounded-xl bg-[#0D0F12] border border-[#222732] space-y-2.5">
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-2">
-                                            <BookOpen className="w-4 h-4 text-amber-400" />
-                                            <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-300">
-                                                High-Yield Academic Collocations Bank
-                                            </h4>
-                                        </div>
-                                        <button
-                                            onClick={() => handleCopyCollocations(diagnosticResult.high_yield_collocations)}
-                                            className="text-[11px] font-medium text-rose-400 hover:text-rose-300 flex items-center gap-1 transition"
-                                        >
-                                            <Copy className="w-3 h-3" />
-                                            Copy Collocations
-                                        </button>
-                                    </div>
-                                    <div className="flex flex-wrap gap-2">
-                                        {diagnosticResult.high_yield_collocations.map((phrase, i) => (
-                                            <span
-                                                key={i}
-                                                className="text-xs font-mono px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-300 border border-amber-500/30"
-                                            >
-                                                {phrase}
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-                    </section>
-                </div>
-            )}
-
-            {/* ══════════════════════════════════════════════════════════════════════
-                4. MODE B: BAND 9 MODEL ANSWER GENERATOR
-               ══════════════════════════════════════════════════════════════════════ */}
-            {mode === 'generate' && (
-                <div className="space-y-6">
-                    {/* Multimodal Prompt Ingestion Card */}
-                    <section className="bg-[#15181E] border border-[#222732] rounded-2xl p-6 space-y-5 shadow-xl">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                            <div>
-                                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                                    <Sparkles className="w-5 h-5 text-rose-500" />
-                                    Multimodal Cambridge Prompt Ingestion
-                                </h2>
-                                <p className="text-xs text-neutral-400 mt-0.5">
-                                    Upload official Cambridge chart / table diagrams or paste raw question text for automated Trend Extraction & Band 9 Synthesis.
-                                </p>
-                            </div>
-                            <button
-                                onClick={() => handleLoadSample(taskType)}
-                                className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-neutral-800 text-rose-400 border border-neutral-700 hover:bg-neutral-700 transition self-start sm:self-auto"
-                            >
-                                Load Sample Prompt
-                            </button>
-                        </div>
-
-                        {/* Image Dropzone & Textarea Grid */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            {/* Multimodal Image Dropzone */}
-                            <div
-                                onClick={() => chartInputRef.current?.click()}
-                                className="border-2 border-dashed border-[#222732] hover:border-rose-500/50 rounded-xl p-5 text-center cursor-pointer bg-[#0D0F12] transition flex flex-col items-center justify-center min-h-[160px]"
-                            >
-                                {uploadedImageBase64 ? (
-                                    <div className="space-y-2">
-                                        <img
-                                            src={uploadedImageBase64}
-                                            alt="Uploaded Chart"
-                                            className="max-h-24 mx-auto rounded-lg border border-neutral-800 object-cover"
-                                        />
-                                        <p className="text-[11px] text-emerald-400 font-mono font-medium">✓ Chart Image Attached</p>
-                                        <p className="text-[9px] text-neutral-500">Click to change</p>
-                                    </div>
-                                ) : (
-                                    <>
-                                        <Upload className="w-8 h-8 text-neutral-500 mb-2" />
-                                        <p className="text-xs font-semibold text-neutral-300">Upload Question Chart Image</p>
-                                        <p className="text-[10px] text-neutral-500 mt-1">
-                                            Bar, Line, Pie, Map, or Process (PNG/JPG)
-                                        </p>
-                                    </>
-                                )}
-                            </div>
-
-                            {/* Prompt Textarea */}
-                            <div className="md:col-span-2 relative">
-                                <textarea
-                                    value={promptInput}
-                                    onChange={(e) => setPromptInput(e.target.value)}
-                                    placeholder={
-                                        taskType.includes('task1')
-                                            ? "Enter Cambridge Task 1 instructions (e.g., 'The chart below gives information about... Summarise the information by selecting and reporting the main features, and make comparisons where relevant.')"
-                                            : "Enter full Task 2 essay prompt (e.g., 'Some people think that universities should provide graduates with knowledge and skills needed in the workplace. Others think that the true function of a university should be to provide knowledge for its own sake...')"
-                                    }
-                                    className="w-full h-full min-h-[160px] p-4 text-xs sm:text-sm font-mono text-neutral-200 placeholder:text-neutral-600 bg-[#0D0F12] border border-[#222732] rounded-xl resize-none focus:outline-none focus:border-rose-500/50 leading-relaxed"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Action Synthesizer Button */}
-                        <button
-                            onClick={handleRunGenerate}
-                            disabled={isGenerating || (!promptInput.trim() && !uploadedImageBase64)}
-                            className="w-full py-4 px-6 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-rose-600 via-rose-500 to-rose-600 hover:from-rose-500 hover:to-rose-600 disabled:opacity-40 disabled:cursor-not-allowed shadow-[0_0_30px_rgba(225,29,72,0.4)] transition-all flex items-center justify-center gap-2"
-                        >
-                            {isGenerating ? (
-                                <>
-                                    <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                                    <span>Synthesizing Band 9 Blueprint & Syntactic Annotations...</span>
-                                </>
-                            ) : (
-                                <>
-                                    <Sparkles className="w-4 h-4 text-white" />
-                                    <span>⚡ Synthesize Band 9 Benchmark Model Answer</span>
-                                </>
-                            )}
-                        </button>
-                    </section>
-
-                    {/* Synthesized Band 9 Model Output */}
-                    {modelResult && (
-                        <div className="space-y-6 animate-in fade-in duration-300">
-                            {/* Model Blueprint Breakdown */}
-                            <section className="bg-[#15181E] border border-[#222732] rounded-2xl p-6 space-y-6 shadow-xl">
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-[#222732] gap-3">
-                                    <div className="flex items-center gap-3">
-                                        <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                                            <CheckCircle2 className="w-5 h-5" />
-                                        </div>
-                                        <div>
-                                            <h3 className="text-base font-bold text-white">
-                                                Official Band 9.0 Model Blueprint
-                                            </h3>
-                                            <p className="text-xs text-neutral-400 font-mono">
-                                                {modelResult.word_count} words • Fully aligned with Cambridge Descriptors
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    {/* Utilities: Copy, PDF, Practice */}
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <button
-                                            onClick={() => handleCopyFullText(modelResult.full_text)}
-                                            className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-300 border border-neutral-700 transition flex items-center gap-1.5"
-                                        >
-                                            <Copy className="w-3.5 h-3.5" />
-                                            Copy Answer
-                                        </button>
-                                        <button
-                                            onClick={handleExportPDF}
-                                            className="px-3 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-medium text-neutral-300 border border-neutral-700 transition flex items-center gap-1.5"
-                                        >
-                                            <Download className="w-3.5 h-3.5" />
-                                            Export PDF Study Sheet
-                                        </button>
-                                        <button
-                                            onClick={handlePracticeInExamRoom}
-                                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition flex items-center gap-1.5 shadow-sm"
-                                        >
-                                            <span>Practice in Exam Room</span>
-                                            <ArrowRight className="w-3.5 h-3.5" />
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {/* Structured Paragraph Blueprint */}
-                                <div className="space-y-4">
-                                    {modelResult.sections.map((section, idx) => {
-                                        const isOverview = section.highlight_type === 'overview';
-                                        const isThesis = section.highlight_type === 'thesis';
-                                        return (
-                                            <div
-                                                key={idx}
-                                                className={`p-4 rounded-xl border transition ${
-                                                    isOverview
-                                                        ? 'bg-amber-500/10 border-amber-500/40'
-                                                        : isThesis
-                                                        ? 'bg-rose-500/10 border-rose-500/40'
-                                                        : 'bg-[#0D0F12] border-[#222732]'
-                                                }`}
-                                            >
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <span className={`text-[11px] font-mono uppercase font-bold tracking-wider ${
-                                                        isOverview ? 'text-amber-400' : isThesis ? 'text-rose-400' : 'text-neutral-400'
-                                                    }`}>
-                                                        {section.title}
-                                                    </span>
-                                                    <span className="text-[10px] text-neutral-500 font-mono">
-                                                        Paragraph {idx + 1}
-                                                    </span>
-                                                </div>
-
-                                                <p className="text-sm text-neutral-200 leading-relaxed font-sans">
-                                                    {section.text}
-                                                </p>
-
-                                                {section.examiner_notes && (
-                                                    <div className="mt-3 pt-2 border-t border-neutral-800/60 flex items-start gap-2 text-xs text-neutral-400">
-                                                        <span className="text-emerald-400 font-semibold text-[10px] uppercase font-mono mt-0.5">
-                                                            Examiner Note:
+                                                    <div className="flex items-center justify-between">
+                                                        <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                                                            {col.key.toUpperCase()}
                                                         </span>
-                                                        <span className="leading-snug">{section.examiner_notes}</span>
+                                                        <span className="text-sm font-bold font-mono text-white tabular-nums">
+                                                            {col.criterion.score.toFixed(1)}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-[11px] font-semibold text-zinc-200 line-clamp-1">
+                                                        {col.label}
+                                                    </p>
+                                                    <p className="text-[10px] text-zinc-400 line-clamp-2 leading-relaxed">
+                                                        {col.criterion.feedback}
+                                                    </p>
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        {/* Interactive Redline / Diff View Toolbar */}
+                                        <div className="space-y-3">
+                                            <div className="flex items-center justify-between flex-wrap gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <Eye className="w-4 h-4 text-amber-400" strokeWidth={1.75} />
+                                                    <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                                                        Examiner Redline &amp; Diff Engine
+                                                    </h3>
+                                                </div>
+                                                {/* Toggle Diff Modes */}
+                                                <div className="study-glass-well p-1 rounded-full flex items-center gap-1 text-[11px]" role="tablist">
+                                                    {[
+                                                        { id: 'unified' as DiffDisplayMode, label: 'Unified Redline' },
+                                                        { id: 'side_by_side' as DiffDisplayMode, label: 'Side-by-Side Diff' },
+                                                        { id: 'clean' as DiffDisplayMode, label: 'Clean Band 9 Polish' },
+                                                    ].map((d) => {
+                                                        const active = diffDisplayMode === d.id;
+                                                        return (
+                                                            <button
+                                                                key={d.id}
+                                                                type="button"
+                                                                role="tab"
+                                                                aria-selected={active}
+                                                                onClick={() => setDiffDisplayMode(d.id)}
+                                                                className={`relative px-3 py-1 rounded-full font-semibold transition-colors cursor-pointer z-10 ${
+                                                                    active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                                                                }`}
+                                                            >
+                                                                {active && (
+                                                                    <motion.span
+                                                                        layoutId="rewriterDiffPill"
+                                                                        transition={STUDY_TAB_SPRING}
+                                                                        className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                                                                    />
+                                                                )}
+                                                                <span>{d.label}</span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+
+                                            {/* Diff Container */}
+                                            <div className="study-glass-well p-4 rounded-[16px] text-sm leading-relaxed max-h-[300px] overflow-y-auto study-scrollbar">
+                                                {diffDisplayMode === 'unified' && (
+                                                    <div className="whitespace-pre-wrap font-sans">
+                                                        {diagnosticResult.diff_chunks.map((chunk, idx) => {
+                                                            if (chunk.type === 'removed') {
+                                                                return (
+                                                                    <span
+                                                                        key={idx}
+                                                                        onClick={() => setActiveInspectionIndex(activeInspectionIndex === idx ? null : idx)}
+                                                                        className="cursor-pointer bg-rose-500/15 text-rose-300 line-through px-1 rounded mx-0.5 hover:bg-rose-500/25 transition-colors"
+                                                                        title={chunk.explanation || "Click to view examiner rationale"}
+                                                                    >
+                                                                        {chunk.text}
+                                                                    </span>
+                                                                );
+                                                            }
+                                                            if (chunk.type === 'added') {
+                                                                return (
+                                                                    <span
+                                                                        key={idx}
+                                                                        onClick={() => setActiveInspectionIndex(activeInspectionIndex === idx ? null : idx)}
+                                                                        className="cursor-pointer bg-emerald-500/18 text-emerald-300 font-medium px-1 rounded mx-0.5 border-b border-emerald-400/70 hover:bg-emerald-500/28 transition-colors"
+                                                                        title={chunk.explanation || "Click to view examiner rationale"}
+                                                                    >
+                                                                        {chunk.text}
+                                                                    </span>
+                                                                );
+                                                            }
+                                                            return <span key={idx} className="text-zinc-300">{chunk.text}</span>;
+                                                        })}
+                                                    </div>
+                                                )}
+
+                                                {diffDisplayMode === 'side_by_side' && (
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs leading-relaxed">
+                                                        <div className="p-3.5 rounded-[14px] bg-white/[0.025] border border-white/[0.07] space-y-2">
+                                                            <p className="text-[10px] font-mono uppercase font-bold text-zinc-400 pb-1.5 border-b border-white/[0.07]">
+                                                                Before · Original Draft
+                                                            </p>
+                                                            <p className="text-zinc-400 whitespace-pre-wrap">{inputText}</p>
+                                                        </div>
+                                                        <div className="p-3.5 rounded-[14px] bg-amber-500/[0.06] border border-amber-500/25 space-y-2">
+                                                            <div className="flex items-center justify-between pb-1.5 border-b border-amber-500/20">
+                                                                <p className="text-[10px] font-mono uppercase font-bold text-amber-300">
+                                                                    After · Band {targetBand} Upgrade
+                                                                </p>
+                                                                <motion.button
+                                                                    type="button"
+                                                                    whileTap={{ scale: 0.92 }}
+                                                                    transition={STUDY_SPRING}
+                                                                    onClick={() => {
+                                                                        handleCopyFullText(diagnosticResult.band_9_full_text);
+                                                                        triggerCopyFeedback('side_by_side');
+                                                                    }}
+                                                                    className="text-[10px] font-semibold text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 cursor-pointer"
+                                                                >
+                                                                    {copiedTag === 'side_by_side' ? (
+                                                                        <>
+                                                                            <Check className="w-3 h-3 text-emerald-400" strokeWidth={2.5} />
+                                                                            <span className="text-emerald-300">Copied</span>
+                                                                        </>
+                                                                    ) : (
+                                                                        <>
+                                                                            <Copy className="w-3 h-3" strokeWidth={1.75} />
+                                                                            <span>Copy</span>
+                                                                        </>
+                                                                    )}
+                                                                </motion.button>
+                                                            </div>
+                                                            <p className="text-zinc-100 whitespace-pre-wrap">{diagnosticResult.band_9_full_text}</p>
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {diffDisplayMode === 'clean' && (
+                                                    <div className="space-y-3">
+                                                        <div className="flex items-center justify-between text-xs text-zinc-400 pb-2 border-b border-white/[0.08]">
+                                                            <span className="font-mono text-amber-300 font-semibold">
+                                                                Band {targetBand} Exemplar Text
+                                                            </span>
+                                                            <motion.button
+                                                                type="button"
+                                                                whileTap={{ scale: 0.94 }}
+                                                                transition={STUDY_SPRING}
+                                                                onClick={() => {
+                                                                    handleCopyFullText(diagnosticResult.band_9_full_text);
+                                                                    triggerCopyFeedback('clean_polish');
+                                                                }}
+                                                                className="flex items-center gap-1.5 text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
+                                                            >
+                                                                {copiedTag === 'clean_polish' ? (
+                                                                    <>
+                                                                        <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2.5} />
+                                                                        <span className="text-emerald-300">Copied</span>
+                                                                    </>
+                                                                ) : (
+                                                                    <>
+                                                                        <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                                        <span>Copy Polish</span>
+                                                                    </>
+                                                                )}
+                                                            </motion.button>
+                                                        </div>
+                                                        <p className="whitespace-pre-wrap text-zinc-100 text-sm leading-relaxed">
+                                                            {diagnosticResult.band_9_full_text}
+                                                        </p>
                                                     </div>
                                                 )}
                                             </div>
-                                        );
-                                    })}
-                                </div>
 
-                                {/* "Why This Scores Band 9" Syntactic Annotations */}
-                                <div className="p-5 rounded-xl bg-[#0D0F12] border border-[#222732] space-y-4">
-                                    <div className="flex items-center gap-2">
-                                        <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                                        <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-200">
-                                            Why This Scores Band 9: Syntactic Structures & Discourse Markers
-                                        </h4>
-                                    </div>
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                                        {modelResult.why_scores_band_9.map((item, idx) => (
-                                            <div
-                                                key={idx}
-                                                className="p-3 rounded-lg bg-neutral-900/60 border border-neutral-800 space-y-1.5"
-                                            >
-                                                <span className="text-[10px] font-mono uppercase font-bold text-emerald-400">
-                                                    {item.feature}
-                                                </span>
-                                                <p className="text-xs font-mono text-neutral-200 italic">
-                                                    "{item.example}"
-                                                </p>
-                                                <p className="text-[11px] text-neutral-400 leading-relaxed">
-                                                    {item.explanation}
-                                                </p>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
+                                            {/* Click-to-inspect Examiner Rationale Popover */}
+                                            <AnimatePresence>
+                                                {activeInspectionIndex !== null && diagnosticResult.diff_chunks[activeInspectionIndex] && (
+                                                    <motion.div
+                                                        initial={{ opacity: 0, y: 6 }}
+                                                        animate={{ opacity: 1, y: 0 }}
+                                                        exit={{ opacity: 0, y: 4 }}
+                                                        transition={STUDY_SPRING}
+                                                        className="study-glass-floating p-3.5 rounded-[14px] text-xs space-y-1.5 border-amber-500/35"
+                                                    >
+                                                        <div className="flex items-center justify-between">
+                                                            <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
+                                                                <Info className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                                <span>Examiner Scoring Rationale</span>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setActiveInspectionIndex(null)}
+                                                                className="text-zinc-400 hover:text-white cursor-pointer"
+                                                            >
+                                                                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                            </button>
+                                                        </div>
+                                                        <p className="text-zinc-300 leading-relaxed">
+                                                            {diagnosticResult.diff_chunks[activeInspectionIndex].explanation ||
+                                                             "This lexical revision transforms informal colloquial phrasing into authentic academic collocations to elevate Lexical Resource and Grammatical Accuracy."}
+                                                        </p>
+                                                    </motion.div>
+                                                )}
+                                            </AnimatePresence>
+                                        </div>
 
-                                {/* Key Collocations Bar */}
-                                <div className="p-4 rounded-xl bg-[#0D0F12] border border-[#222732] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div className="space-y-1">
-                                        <p className="text-[10px] font-mono uppercase text-neutral-400 font-semibold">
-                                            High-Yield Academic Collocations Deployed
-                                        </p>
-                                        <div className="flex flex-wrap gap-2 pt-1">
-                                            {modelResult.key_collocations.map((c, i) => (
-                                                <span
-                                                    key={i}
-                                                    className="text-xs font-mono px-2.5 py-1 rounded-md bg-rose-500/10 text-rose-300 border border-rose-500/30"
+                                        {/* Examiner Collocations & Phrasal Bank */}
+                                        <div className="study-glass-well p-4 rounded-[14px] space-y-2.5">
+                                            <div className="flex items-center justify-between">
+                                                <div className="flex items-center gap-2">
+                                                    <BookOpen className="w-4 h-4 text-amber-400" strokeWidth={1.75} />
+                                                    <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                                                        High-Yield Academic Collocations Bank
+                                                    </h4>
+                                                </div>
+                                                <motion.button
+                                                    type="button"
+                                                    whileTap={{ scale: 0.94 }}
+                                                    transition={STUDY_SPRING}
+                                                    onClick={() => {
+                                                        handleCopyCollocations(diagnosticResult.high_yield_collocations);
+                                                        triggerCopyFeedback('diag_colls');
+                                                    }}
+                                                    className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 flex items-center gap-1 transition-colors cursor-pointer"
                                                 >
-                                                    {c}
-                                                </span>
-                                            ))}
+                                                    {copiedTag === 'diag_colls' ? (
+                                                        <>
+                                                            <Check className="w-3 h-3 text-emerald-400" strokeWidth={2.5} />
+                                                            <span className="text-emerald-300">Copied</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy className="w-3 h-3" strokeWidth={1.75} />
+                                                            <span>Copy Collocations</span>
+                                                        </>
+                                                    )}
+                                                </motion.button>
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
+                                                {diagnosticResult.high_yield_collocations.map((phrase, i) => (
+                                                    <span
+                                                        key={i}
+                                                        className="text-xs font-mono px-2.5 py-1 rounded-[8px] bg-amber-500/12 text-amber-200 border border-amber-500/25"
+                                                    >
+                                                        {phrase}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </StudyGlassCard>
+                        </motion.div>
+                    )}
+
+                    {/* ══════════════════════════════════════════════════════════════════════
+                        4. MODE B: BAND 9 MODEL ANSWER GENERATOR
+                       ══════════════════════════════════════════════════════════════════════ */}
+                    {mode === 'generate' && (
+                        <motion.div
+                            key="mode-generate"
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            transition={STUDY_SPRING}
+                            className="space-y-6"
+                        >
+                            {/* Multimodal Prompt Ingestion Card */}
+                            <StudyGlassCard className={`p-6 space-y-5 ${isGenerating ? 'study-thinking-shimmer' : ''}`}>
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                    <div className="flex items-start gap-3">
+                                        <StudySquircle tone="amber" size="md">
+                                            <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+                                        </StudySquircle>
+                                        <div>
+                                            <h2 className="text-base font-bold text-white">
+                                                Multimodal Cambridge Prompt Ingestion
+                                            </h2>
+                                            <p className="text-xs text-zinc-400 mt-0.5">
+                                                Upload official Cambridge chart / table diagrams or paste raw question text for automated Trend Extraction &amp; Band 9 Synthesis.
+                                            </p>
                                         </div>
                                     </div>
                                     <button
-                                        onClick={() => handleCopyCollocations(modelResult.key_collocations)}
-                                        className="text-xs font-medium text-rose-400 hover:text-rose-300 self-start sm:self-auto shrink-0 transition"
+                                        type="button"
+                                        onClick={() => handleLoadSample(taskType)}
+                                        className="study-glass-well hover:border-white/20 text-xs font-semibold px-3.5 py-2 rounded-[12px] text-amber-300 hover:text-amber-200 transition-colors self-start sm:self-auto cursor-pointer"
                                     >
-                                        Copy All Collocations
+                                        Load Sample Prompt
                                     </button>
                                 </div>
-                            </section>
-                        </div>
+
+                                {/* Image Dropzone & Textarea Grid */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                    {/* Multimodal Image Dropzone */}
+                                    <div
+                                        onClick={() => chartInputRef.current?.click()}
+                                        className="study-glass-well border-2 border-dashed border-white/10 hover:border-amber-500/45 rounded-[16px] p-5 text-center cursor-pointer transition-colors flex flex-col items-center justify-center min-h-[170px]"
+                                    >
+                                        {uploadedImageBase64 ? (
+                                            <div className="space-y-2">
+                                                <img
+                                                    src={uploadedImageBase64}
+                                                    alt="Uploaded Chart"
+                                                    className="max-h-24 mx-auto rounded-[10px] border border-white/10 object-cover"
+                                                />
+                                                <p className="text-[11px] text-emerald-400 font-mono font-medium">✓ Chart Image Attached</p>
+                                                <p className="text-[10px] text-zinc-500">Click to change</p>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <StudySquircle tone="neutral" size="md" className="mb-2.5">
+                                                    <Upload className="w-4 h-4 text-zinc-300" strokeWidth={1.75} />
+                                                </StudySquircle>
+                                                <p className="text-xs font-semibold text-zinc-200">Upload Question Chart Image</p>
+                                                <p className="text-[10px] text-zinc-500 mt-1">
+                                                    Bar, Line, Pie, Map, or Process (PNG/JPG)
+                                                </p>
+                                            </>
+                                        )}
+                                    </div>
+
+                                    {/* Prompt Textarea */}
+                                    <div className="md:col-span-2 relative">
+                                        <textarea
+                                            value={promptInput}
+                                            onChange={(e) => setPromptInput(e.target.value)}
+                                            placeholder={
+                                                taskType.includes('task1')
+                                                    ? "Enter Cambridge Task 1 instructions (e.g., 'The chart below gives information about... Summarise the information by selecting and reporting the main features, and make comparisons where relevant.')"
+                                                    : "Enter full Task 2 essay prompt (e.g., 'Some people think that universities should provide graduates with knowledge and skills needed in the workplace. Others think that the true function of a university should be to provide knowledge for its own sake...')"
+                                            }
+                                            className="study-glass-well w-full h-full min-h-[170px] p-4 text-xs sm:text-sm font-mono text-zinc-100 placeholder:text-zinc-500 rounded-[16px] resize-none focus:outline-none focus:border-amber-500/45 leading-relaxed study-scrollbar"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* Action Synthesizer Button */}
+                                <motion.button
+                                    type="button"
+                                    whileTap={{ scale: 0.985 }}
+                                    transition={STUDY_SPRING}
+                                    onClick={handleRunGenerate}
+                                    disabled={isGenerating || (!promptInput.trim() && !uploadedImageBase64)}
+                                    className={`w-full py-3.5 px-6 rounded-[14px] font-bold text-sm text-[#090A0E] bg-[#FAFAFA] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer ${
+                                        isGenerating ? 'study-thinking-shimmer' : ''
+                                    }`}
+                                >
+                                    {isGenerating ? (
+                                        <>
+                                            <RefreshCw className="w-4 h-4 animate-spin text-[#090A0E]" strokeWidth={2} />
+                                            <span>Synthesizing Band 9 Blueprint &amp; Syntactic Annotations...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Sparkles className="w-4 h-4 text-amber-600" strokeWidth={2} />
+                                            <span>Synthesize Band 9 Benchmark Model Answer</span>
+                                        </>
+                                    )}
+                                </motion.button>
+                            </StudyGlassCard>
+
+                            {/* Synthesized Band 9 Model Output */}
+                            <AnimatePresence>
+                                {modelResult && (
+                                    <motion.div
+                                        initial={{ opacity: 0, y: 10 }}
+                                        animate={{ opacity: 1, y: 0 }}
+                                        exit={{ opacity: 0, y: -8 }}
+                                        transition={STUDY_SPRING}
+                                        className="space-y-6"
+                                    >
+                                        <StudyGlassCard className="p-6 space-y-6">
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-3">
+                                                <div className="flex items-center gap-3">
+                                                    <StudySquircle tone="emerald" size="md">
+                                                        <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
+                                                    </StudySquircle>
+                                                    <div>
+                                                        <h3 className="text-base font-bold text-white">
+                                                            Official Band 9.0 Model Blueprint
+                                                        </h3>
+                                                        <p className="text-xs text-zinc-400 font-mono tabular-nums">
+                                                            {modelResult.word_count} words · Fully aligned with Cambridge Descriptors
+                                                        </p>
+                                                    </div>
+                                                </div>
+
+                                                {/* Utilities: Copy, PDF, Practice */}
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <motion.button
+                                                        type="button"
+                                                        whileTap={{ scale: 0.95 }}
+                                                        transition={STUDY_SPRING}
+                                                        onClick={() => {
+                                                            handleCopyFullText(modelResult.full_text);
+                                                            triggerCopyFeedback('model_full');
+                                                        }}
+                                                        className="study-glass-well hover:border-white/20 px-3 py-1.5 rounded-[10px] text-xs font-medium text-zinc-200 hover:text-white transition-colors flex items-center gap-1.5 cursor-pointer"
+                                                    >
+                                                        {copiedTag === 'model_full' ? (
+                                                            <>
+                                                                <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2.5} />
+                                                                <span className="text-emerald-300">Copied</span>
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                <Copy className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+                                                                <span>Copy Answer</span>
+                                                            </>
+                                                        )}
+                                                    </motion.button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleExportPDF}
+                                                        className="study-glass-well hover:border-white/20 px-3 py-1.5 rounded-[10px] text-xs font-medium text-zinc-200 hover:text-white transition-colors flex items-center gap-1.5 cursor-pointer"
+                                                    >
+                                                        <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                        <span>Export PDF Study Sheet</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={handlePracticeInExamRoom}
+                                                        className="px-3.5 py-1.5 rounded-[10px] bg-[#FAFAFA] hover:bg-white text-xs font-semibold text-[#090A0E] transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                                                    >
+                                                        <span>Practice in Exam Room</span>
+                                                        <ArrowRight className="w-3.5 h-3.5" strokeWidth={2} />
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* Structured Paragraph Blueprint */}
+                                            <div className="space-y-3.5">
+                                                {modelResult.sections.map((section, idx) => {
+                                                    const isOverview = section.highlight_type === 'overview';
+                                                    const isThesis = section.highlight_type === 'thesis';
+                                                    return (
+                                                        <div
+                                                            key={idx}
+                                                            className={`p-4 rounded-[14px] border transition-colors ${
+                                                                isOverview
+                                                                    ? 'bg-amber-500/[0.09] border-amber-500/35'
+                                                                    : isThesis
+                                                                      ? 'bg-sky-500/[0.08] border-sky-500/30'
+                                                                      : 'study-glass-well'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center justify-between mb-2">
+                                                                <span
+                                                                    className={`text-[11px] font-mono uppercase font-bold tracking-wider ${
+                                                                        isOverview
+                                                                            ? 'text-amber-300'
+                                                                            : isThesis
+                                                                              ? 'text-sky-300'
+                                                                              : 'text-zinc-400'
+                                                                    }`}
+                                                                >
+                                                                    {section.title}
+                                                                </span>
+                                                                <span className="text-[10px] text-zinc-500 font-mono tabular-nums">
+                                                                    Paragraph {idx + 1}
+                                                                </span>
+                                                            </div>
+
+                                                            <p className="text-sm text-zinc-100 leading-relaxed font-sans">
+                                                                {section.text}
+                                                            </p>
+
+                                                            {section.examiner_notes && (
+                                                                <div className="mt-3 pt-2.5 border-t border-white/[0.07] flex items-start gap-2 text-xs text-zinc-400">
+                                                                    <span className="text-emerald-400 font-semibold text-[10px] uppercase font-mono mt-0.5 shrink-0">
+                                                                        Examiner Note:
+                                                                    </span>
+                                                                    <span className="leading-snug">{section.examiner_notes}</span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+
+                                            {/* "Why This Scores Band 9" Syntactic Annotations */}
+                                            <div className="study-glass-well p-5 rounded-[16px] space-y-4">
+                                                <div className="flex items-center gap-2">
+                                                    <ShieldCheck className="w-5 h-5 text-emerald-400" strokeWidth={1.75} />
+                                                    <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                                                        Why This Scores Band 9: Syntactic Structures &amp; Discourse Markers
+                                                    </h4>
+                                                </div>
+                                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                                    {modelResult.why_scores_band_9.map((item, idx) => (
+                                                        <div
+                                                            key={idx}
+                                                            className="p-3.5 rounded-[14px] bg-white/[0.03] border border-white/[0.07] space-y-1.5"
+                                                        >
+                                                            <span className="text-[10px] font-mono uppercase font-bold text-amber-300">
+                                                                {item.feature}
+                                                            </span>
+                                                            <p className="text-xs font-mono text-zinc-100 italic">
+                                                                &ldquo;{item.example}&rdquo;
+                                                            </p>
+                                                            <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                                                {item.explanation}
+                                                            </p>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            {/* Key Collocations Bar */}
+                                            <div className="study-glass-well p-4 rounded-[14px] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                <div className="space-y-1.5">
+                                                    <p className="text-[10px] font-mono uppercase text-zinc-400 font-semibold">
+                                                        High-Yield Academic Collocations Deployed
+                                                    </p>
+                                                    <div className="flex flex-wrap gap-2 pt-0.5">
+                                                        {modelResult.key_collocations.map((c, i) => (
+                                                            <span
+                                                                key={i}
+                                                                className="text-xs font-mono px-2.5 py-1 rounded-[8px] bg-amber-500/12 text-amber-200 border border-amber-500/25"
+                                                            >
+                                                                {c}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                                <motion.button
+                                                    type="button"
+                                                    whileTap={{ scale: 0.94 }}
+                                                    transition={STUDY_SPRING}
+                                                    onClick={() => {
+                                                        handleCopyCollocations(modelResult.key_collocations);
+                                                        triggerCopyFeedback('model_colls');
+                                                    }}
+                                                    className="text-xs font-semibold text-amber-400 hover:text-amber-300 self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                                                >
+                                                    {copiedTag === 'model_colls' ? (
+                                                        <>
+                                                            <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2.5} />
+                                                            <span className="text-emerald-300">Copied</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                            <span>Copy All Collocations</span>
+                                                        </>
+                                                    )}
+                                                </motion.button>
+                                            </div>
+                                        </StudyGlassCard>
+                                    </motion.div>
+                                )}
+                            </AnimatePresence>
+                        </motion.div>
                     )}
-                </div>
-            )}
+                </AnimatePresence>
+            </div>
 
             {/* Rewriter History Modal */}
             <AIRewriterHistoryModal

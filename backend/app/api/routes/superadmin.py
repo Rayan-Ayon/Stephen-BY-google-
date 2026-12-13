@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -227,6 +227,10 @@ class AddSubAdminBody(BaseModel):
 
 class UpdateSubAdminBody(BaseModel):
     status: Literal["active", "revoked"]
+
+
+class InspectStartBody(BaseModel):
+    mode: Literal["read_only", "admin_override"] = "read_only"
 
 
 # ─── Provisioning Core Helper ───────────────────────────────────────────────
@@ -846,6 +850,269 @@ async def get_organization_details_admin(
         "students": students,
         "pending_invitations": invites,
         "recent_submissions": recent_subs[:20],
+    }
+
+
+def _parse_dt(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+@router.post("/organizations/{org_id}/inspect-start")
+async def log_superadmin_inspect_start(
+    org_id: str,
+    req: Optional[InspectStartBody] = None,
+    ctx: Tuple[AuthUser, Dict[str, Any]] = Depends(_require_super_admin),
+):
+    user, admin_row = ctx
+    db = get_supabase()
+    org_res = db.table("organizations").select("id, name, slug, status, plan_tier").eq("id", org_id).limit(1).execute()
+    if not org_res.data:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    org = org_res.data[0]
+    mode = req.mode if req else "read_only"
+
+    log_platform_audit(
+        db,
+        actor_email=user.email or admin_row.get("email") or "superadmin",
+        actor_role=admin_row.get("role") or "sub_admin",
+        action="superadmin_inspect_org",
+        target_type="organization",
+        target_id=org_id,
+        summary=f"Started Super Admin inspection of '{org.get('name')}' ({mode})",
+        metadata={"org_id": org_id, "org_name": org.get("name"), "mode": mode},
+    )
+    return {
+        "status": "logged",
+        "org_id": org_id,
+        "org_name": org.get("name"),
+        "mode": mode,
+    }
+
+
+@router.get("/organizations/{org_id}/telemetry")
+async def get_organization_telemetry_admin(
+    org_id: str,
+    ctx: Tuple[AuthUser, Dict[str, Any]] = Depends(_require_super_admin),
+):
+    """Super-Admin-only tenant telemetry (adoption, burn rate, est API cost, teacher grading SLA, audit feed)."""
+    db = get_supabase()
+    org_res = db.table("organizations").select("*").eq("id", org_id).limit(1).execute()
+    if not org_res.data:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    org = org_res.data[0]
+
+    members = (db.table("org_members").select("*").eq("org_id", org_id).execute().data) or []
+    active_students = [m for m in members if m.get("role") == "student" and m.get("status") == "active"]
+    active_staff = [m for m in members if m.get("role") in ("owner", "teacher") and m.get("status") == "active"]
+
+    student_uids = {str(s["user_id"]) for s in active_students if s.get("user_id")}
+    student_emails = {str(s["email"]).strip().lower() for s in active_students if s.get("email")}
+
+    writings = (
+        db.table("writing_submissions")
+        .select("id, user_id, user_email, overall_band, teacher_override_band, review_status, reviewed_at, created_at")
+        .eq("org_id", org_id)
+        .eq("workspace_scope", "enterprise")
+        .execute()
+        .data
+    ) or []
+    speakings = (
+        db.table("speaking_submissions")
+        .select("id, user_id, user_email, overall_band, teacher_override_band, review_status, reviewed_at, created_at")
+        .eq("org_id", org_id)
+        .eq("workspace_scope", "enterprise")
+        .execute()
+        .data
+    ) or []
+    exams = (
+        db.table("exam_attempts")
+        .select("id, user_id, user_email, module, band_score, teacher_override_band, review_status, reviewed_at, created_at")
+        .eq("org_id", org_id)
+        .eq("workspace_scope", "enterprise")
+        .execute()
+        .data
+    ) or []
+    part_drills = (
+        db.table("part_practice_attempts")
+        .select("id, user_id, user_email, module, band_score, created_at")
+        .eq("org_id", org_id)
+        .eq("workspace_scope", "enterprise")
+        .execute()
+        .data
+    ) or []
+
+    now_utc = datetime.now(timezone.utc)
+    seven_days_ago = now_utc - timedelta(days=7)
+
+    active_student_keys_7d = set()
+    credits_used_7d = 0
+    turnaround_hours: List[float] = []
+    pending_teacher_reviews = 0
+    teacher_verified_count = 0
+
+    module_counts: Dict[str, int] = {
+        "writing": len(writings),
+        "speaking": len(speakings),
+        "reading": 0,
+        "listening": 0,
+    }
+
+    def _track_student_activity(row: Dict[str, Any]) -> Optional[datetime]:
+        dt = _parse_dt(row.get("created_at"))
+        if dt and dt >= seven_days_ago:
+            uid = str(row.get("user_id") or "").strip()
+            em = str(row.get("user_email") or "").strip().lower()
+            if uid and uid in student_uids:
+                active_student_keys_7d.add(f"uid:{uid}")
+            elif em and em in student_emails:
+                active_student_keys_7d.add(f"em:{em}")
+            elif uid:
+                active_student_keys_7d.add(f"uid:{uid}")
+            elif em:
+                active_student_keys_7d.add(f"em:{em}")
+        return dt
+
+    def _track_sla(row: Dict[str, Any]) -> None:
+        nonlocal pending_teacher_reviews, teacher_verified_count
+        is_verified = (row.get("review_status") == "teacher_verified") or (row.get("teacher_override_band") is not None)
+        if is_verified:
+            teacher_verified_count += 1
+            created_dt = _parse_dt(row.get("created_at"))
+            reviewed_dt = _parse_dt(row.get("reviewed_at"))
+            if created_dt and reviewed_dt and reviewed_dt >= created_dt:
+                turnaround_hours.append((reviewed_dt - created_dt).total_seconds() / 3600.0)
+        else:
+            pending_teacher_reviews += 1
+
+    for w in writings:
+        dt = _track_student_activity(w)
+        if dt and dt >= seven_days_ago:
+            credits_used_7d += 1
+        _track_sla(w)
+
+    for sp in speakings:
+        dt = _track_student_activity(sp)
+        if dt and dt >= seven_days_ago:
+            credits_used_7d += 1
+        _track_sla(sp)
+
+    for ex in exams:
+        _track_student_activity(ex)
+        _track_sla(ex)
+        mod = str(ex.get("module") or "reading").strip().lower()
+        if mod in module_counts:
+            module_counts[mod] += 1
+
+    for pd in part_drills:
+        _track_student_activity(pd)
+        mod = str(pd.get("module") or "reading").strip().lower()
+        if mod in module_counts:
+            module_counts[mod] += 1
+
+    students_enrolled = len(active_students)
+    max_students = int(org.get("max_students") or 50)
+    staff_count = len(active_staff)
+    max_staff = int(org.get("max_staff") or 5)
+    student_utilization_pct = round((students_enrolled / max(1, max_students)) * 100, 1)
+    active_7d_count = len(active_student_keys_7d)
+    adoption_rate_pct = round((active_7d_count / students_enrolled) * 100, 1) if students_enrolled > 0 else 0.0
+
+    ai_used = int(org.get("used_ai_credits") or 0)
+    ai_limit = int(org.get("monthly_ai_credits") or 1000)
+    credits_remaining = max(0, ai_limit - ai_used)
+
+    avg_daily_burn = round(credits_used_7d / 7.0, 2)
+    if avg_daily_burn == 0 and ai_used > 0:
+        created_dt = _parse_dt(org.get("created_at"))
+        days_alive = max(1, (now_utc - created_dt).days) if created_dt else 7
+        avg_daily_burn = round(ai_used / days_alive, 2)
+
+    projected_days_remaining = int(round(credits_remaining / avg_daily_burn)) if avg_daily_burn > 0 else None
+
+    total_submissions = len(writings) + len(speakings) + len(exams) + len(part_drills)
+    ai_sub_count = len(writings) + len(speakings)
+    other_credits = max(0, ai_used - ai_sub_count)
+    estimated_api_cost_usd = round((len(writings) * 0.012) + (len(speakings) * 0.025) + (other_credits * 0.008), 2)
+
+    if (org.get("status") or "active") == "suspended":
+        health_status = "suspended"
+    elif ai_used >= ai_limit or (students_enrolled > 0 and total_submissions == 0):
+        health_status = "at_risk"
+    elif active_7d_count == 0:
+        health_status = "low_usage"
+    else:
+        health_status = "healthy"
+
+    avg_review_turnaround_hours = (
+        round(sum(turnaround_hours) / len(turnaround_hours), 1)
+        if turnaround_hours
+        else None
+    )
+
+    all_audits = (
+        db.table("platform_audit_logs")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(80)
+        .execute()
+        .data
+    ) or []
+    org_audits = [
+        a
+        for a in all_audits
+        if str(a.get("target_id") or "") == str(org_id)
+        or str((a.get("metadata") or {}).get("org_id") or "") == str(org_id)
+    ][:15]
+
+    return {
+        "organization": {
+            "id": org.get("id"),
+            "name": org.get("name"),
+            "slug": org.get("slug"),
+            "plan_tier": org.get("plan_tier") or "starter",
+            "status": org.get("status") or "active",
+            "join_code": org.get("join_code"),
+            "created_at": org.get("created_at"),
+            "owner_email": org.get("owner_email"),
+            "suspension_reason": org.get("suspended_reason"),
+            "city_branch": org.get("city_branch"),
+        },
+        "seat_adoption": {
+            "students_enrolled": students_enrolled,
+            "max_students": max_students,
+            "student_utilization_pct": student_utilization_pct,
+            "staff_count": staff_count,
+            "max_staff": max_staff,
+            "active_students_7d": active_7d_count,
+            "adoption_rate_pct": adoption_rate_pct,
+            "health_status": health_status,
+        },
+        "ai_credits": {
+            "ai_credits_used": ai_used,
+            "ai_credits_limit": ai_limit,
+            "credits_remaining": credits_remaining,
+            "credits_used_7d": credits_used_7d,
+            "avg_daily_burn": avg_daily_burn,
+            "projected_days_remaining": projected_days_remaining,
+            "estimated_api_cost_usd": estimated_api_cost_usd,
+            "cost_is_estimate": True,
+            "module_breakdown": module_counts,
+        },
+        "grading_sla": {
+            "total_submissions": total_submissions,
+            "pending_teacher_reviews": pending_teacher_reviews,
+            "teacher_verified_count": teacher_verified_count,
+            "avg_review_turnaround_hours": avg_review_turnaround_hours,
+        },
+        "recent_audit_logs": org_audits,
     }
 
 

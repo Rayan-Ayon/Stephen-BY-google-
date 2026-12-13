@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from app.core.auth import AuthUser, get_current_user
@@ -22,7 +23,29 @@ from app.services.supabase_service import get_supabase
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["org"])
+_inspect_ctx_var: ContextVar[Dict[str, Any]] = ContextVar("org_inspect_ctx", default={})
+
+
+async def _capture_org_inspect_context(request: Request):
+    raw_inspect = (
+        request.headers.get("x-superadmin-inspect")
+        or request.query_params.get("inspect")
+        or ""
+    ).strip().lower()
+    raw_ro = (request.headers.get("x-inspect-read-only") or "").strip().lower()
+    token = _inspect_ctx_var.set({
+        "inspect_requested": raw_inspect in ("true", "1", "yes"),
+        "read_only": raw_ro in ("true", "1", "yes"),
+        "method": request.method.upper(),
+        "path": request.url.path,
+    })
+    try:
+        yield
+    finally:
+        _inspect_ctx_var.reset(token)
+
+
+router = APIRouter(tags=["org"], dependencies=[Depends(_capture_org_inspect_context)])
 
 EMAIL_REGEX = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 STAFF_ROLES = ("owner", "teacher")
@@ -243,7 +266,33 @@ def _get_staff_memberships_and_orgs(
                     pass
 
     memberships = list(rows_by_id.values())
-    org_ids = sorted({str(m["org_id"]) for m in memberships if m.get("org_id")})
+    org_ids_set = {str(m["org_id"]) for m in memberships if m.get("org_id")}
+
+    # Also honor direct `organizations.owner_email` ownership for owners whose org_members row is absent/mis-tagged
+    if _is_valid_email(user.email):
+        try:
+            owned_res = (
+                db.table("organizations")
+                .select("*")
+                .ilike("owner_email", _norm_email(user.email))
+                .execute()
+            )
+            for org_row in (owned_res.data or []):
+                oid = str(org_row["id"])
+                if oid not in org_ids_set:
+                    org_ids_set.add(oid)
+                    memberships.append({
+                        "id": f"owner-{oid}",
+                        "org_id": oid,
+                        "user_id": user.user_id,
+                        "email": _norm_email(user.email),
+                        "role": "owner",
+                        "status": "active",
+                    })
+        except Exception:
+            pass
+
+    org_ids = sorted(org_ids_set)
     orgs_map: Dict[str, Dict[str, Any]] = {}
     if org_ids:
         orgs_res = db.table("organizations").select("*").in_("id", org_ids).execute()
@@ -259,60 +308,90 @@ def _require_staff_org(
     allow_suspended: bool = False,
     owner_only: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]:
-    """Verify the authenticated user is an active owner/teacher (or Super Admin) and enforce suspension/role."""
+    """Verify the authenticated user is an active owner/teacher (or explicitly inspecting verified Super Admin)."""
     requested_oid = (org_id or x_org_id or "").strip() or None
+    ctx = _inspect_ctx_var.get()
+    inspect_requested = bool(ctx.get("inspect_requested"))
+    read_only_requested = bool(ctx.get("read_only"))
+    req_method = str(ctx.get("method") or "GET").upper()
+    req_path = str(ctx.get("path") or "")
+
     memberships, orgs_map = _get_staff_memberships_and_orgs(db, user)
 
     selected_member: Optional[Dict[str, Any]] = None
     selected_org: Optional[Dict[str, Any]] = None
     is_superadmin_inspection = False
 
-    if memberships and requested_oid:
-        for m in memberships:
-            if str(m["org_id"]) == requested_oid:
-                selected_member = m
-                selected_org = orgs_map.get(requested_oid)
-                break
-    elif memberships and not requested_oid:
-        active_pair = next(
-            (
-                (m, orgs_map.get(str(m["org_id"])))
-                for m in memberships
-                if (orgs_map.get(str(m["org_id"]), {}).get("status") or "active") == "active"
-            ),
-            None,
-        )
-        if active_pair:
-            selected_member, selected_org = active_pair
-        else:
-            selected_member = memberships[0]
-            selected_org = orgs_map.get(str(selected_member["org_id"]))
-
-    if not selected_member:
-        # Super Admins can inspect ANY organization via ?org_id= or X-Org-Id
+    if inspect_requested:
+        # Strict security check: NEVER trust X-Superadmin-Inspect unless verified in platform_admins/root env
         from app.api.routes.superadmin import is_authorized_super_admin_email
 
         sa_row = is_authorized_super_admin_email(db, user.email)
-        if sa_row:
-            q_org = db.table("organizations").select("*")
-            if requested_oid:
-                q_org = q_org.eq("id", requested_oid)
-            o_res = q_org.order("created_at", desc=False).limit(1).execute()
-            if o_res.data:
-                selected_org = o_res.data[0]
-                is_superadmin_inspection = True
-                selected_member = {
-                    "id": f"superadmin-{user.user_id}",
-                    "org_id": selected_org["id"],
-                    "user_id": user.user_id,
-                    "email": _norm_email(user.email),
-                    "role": "owner",
-                    "status": "active",
-                    "is_superadmin_inspection": True,
-                }
-                all_orgs_res = db.table("organizations").select("*").order("created_at", desc=True).execute()
-                for ao in (all_orgs_res.data or []):
-                    orgs_map[str(ao["id"])] = ao
+        if not sa_row:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "SUPERADMIN_REQUIRED",
+                    "detail": "Super Admin privileges required for cross-tenant inspection.",
+                },
+            )
+
+        q_org = db.table("organizations").select("*")
+        if requested_oid:
+            q_org = q_org.eq("id", requested_oid)
+        o_res = q_org.order("created_at", desc=False).limit(1).execute()
+        if not o_res.data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Target organization not found for Super Admin inspection.",
+            )
+
+        selected_org = o_res.data[0]
+        is_superadmin_inspection = True
+
+        if read_only_requested and req_method in ("POST", "PUT", "PATCH", "DELETE") and not req_path.endswith("/bootstrap"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "INSPECT_READ_ONLY",
+                    "detail": "Read-Only Inspection Mode is active — switch to Admin Override to modify tenant data.",
+                },
+            )
+
+        selected_member = {
+            "id": f"superadmin-{user.user_id}",
+            "org_id": selected_org["id"],
+            "user_id": user.user_id,
+            "email": _norm_email(user.email),
+            "role": "owner",
+            "status": "active",
+            "is_superadmin_inspection": True,
+            "read_only": read_only_requested,
+        }
+        all_orgs_res = db.table("organizations").select("*").order("created_at", desc=True).execute()
+        for ao in (all_orgs_res.data or []):
+            orgs_map[str(ao["id"])] = ao
+    else:
+        if memberships and requested_oid:
+            for m in memberships:
+                if str(m["org_id"]) == requested_oid:
+                    selected_member = m
+                    selected_org = orgs_map.get(requested_oid)
+                    break
+        elif memberships and not requested_oid:
+            active_pair = next(
+                (
+                    (m, orgs_map.get(str(m["org_id"])))
+                    for m in memberships
+                    if (orgs_map.get(str(m["org_id"]), {}).get("status") or "active") == "active"
+                ),
+                None,
+            )
+            if active_pair:
+                selected_member, selected_org = active_pair
+            else:
+                selected_member = memberships[0]
+                selected_org = orgs_map.get(str(selected_member["org_id"]))
 
     if not selected_member or not selected_org:
         raise HTTPException(
@@ -586,6 +665,7 @@ async def bootstrap_organization(
         "status": "existing",
         "already_existed": True,
         "is_superadmin_inspection": bool(member.get("is_superadmin_inspection")),
+        "readonly_mode": bool(member.get("read_only")),
         "organization": org,
         "membership": member,
         "batches": batches,
@@ -751,6 +831,7 @@ async def get_org_overview(
         "organization": org,
         "membership_role": member.get("role") or "teacher",
         "is_superadmin_inspection": bool(member.get("is_superadmin_inspection")),
+        "readonly_mode": bool(member.get("read_only")),
         "staff_workspaces": staff_workspaces,
         "quotas": {
             "students_used": len(students),

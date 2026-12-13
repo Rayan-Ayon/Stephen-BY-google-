@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Users, Search, Bell, X, CheckCircle2, BookOpen, Headphones, Mic, PenTool, ExternalLink, Sparkles, GraduationCap } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Users,
+  Search,
+  Bell,
+  X,
+  BookOpen,
+  Headphones,
+  Mic,
+  PenTool,
+  ExternalLink,
+  Sparkles,
+} from 'lucide-react';
 import { useAuth } from '../authContext';
 import UpdatesDropdown from './UpdatesDropdown';
 import {
@@ -8,6 +20,7 @@ import {
   type StudentNotificationItem,
 } from '../services/orgService';
 import { useWorkspace } from '../workspaceContext';
+import { STUDY_SPRING, StudySquircle } from './shared/StudyGlassPrimitives';
 
 interface DashboardTopHeaderProps {
   userEmail?: string;
@@ -180,269 +193,316 @@ export const DashboardTopHeader: React.FC<DashboardTopHeaderProps> = ({ userEmai
   );
 
   return (
-    <div className="w-full pb-4 border-b border-[#222732] mb-6">
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        
+    <div className="w-full mb-6 relative z-30">
+      <div className="study-glass-floating rounded-[22px] px-4 py-2.5 flex items-center justify-between gap-4 flex-wrap">
         {/* =========================================================================
-            LEFT CLUSTER: [ 👥 Community ] & [ 🔍 Search... (Ctrl+K) ]
+            LEFT CLUSTER: [ Community ] & [ Search ⌘K ]
             ========================================================================= */}
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
           {/* Community Quick Gateway */}
-          <button
+          <motion.button
+            type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.97 }}
+            transition={STUDY_SPRING}
             onClick={handleCommunityNavigation}
-            className="bg-[#15181E] text-slate-200 border border-[#222732] hover:bg-[#1C212B] hover:text-white px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition-all shadow-sm group"
+            className="study-glass-well hover:border-white/15 text-zinc-200 hover:text-white px-3.5 py-2 rounded-[14px] text-xs sm:text-sm font-medium flex items-center gap-2 transition-colors group cursor-pointer"
           >
-            <Users className="w-4 h-4 text-slate-400 group-hover:text-rose-400 transition-colors" />
+            <Users className="w-4 h-4 text-zinc-400 group-hover:text-amber-400 transition-colors" strokeWidth={1.75} />
             <span>Community</span>
-          </button>
+          </motion.button>
 
           {/* Global Search Bar Trigger */}
-          <div
+          <button
+            type="button"
             onClick={() => setIsSearchOpen(true)}
-            className="bg-[#15181E] border border-[#222732] hover:border-slate-600 text-slate-200 placeholder-slate-500 rounded-xl px-4 py-2 text-sm w-72 focus:outline-none focus:border-rose-500/50 flex items-center justify-between cursor-pointer transition-all shadow-sm"
+            className="study-glass-well hover:border-white/15 text-zinc-300 rounded-[14px] px-3.5 py-2 text-sm w-64 sm:w-72 flex items-center justify-between cursor-pointer transition-colors group"
           >
-            <div className="flex items-center gap-2.5 text-slate-400 text-sm">
-              <Search className="w-4 h-4 text-slate-400" />
-              <span className="text-slate-400 text-xs sm:text-sm truncate select-none">
+            <div className="flex items-center gap-2.5 text-zinc-400 text-sm min-w-0">
+              <Search className="w-4 h-4 text-zinc-400 group-hover:text-amber-400 transition-colors shrink-0" strokeWidth={1.75} />
+              <span className="text-zinc-400 text-xs sm:text-sm truncate select-none">
                 Search tests, modules...
               </span>
             </div>
-            <span className="bg-[#0D0F12] border border-[#222732] text-slate-400 text-[10px] px-1.5 py-0.5 rounded font-mono shrink-0">
-              Ctrl+K
-            </span>
-          </div>
+            <kbd className="bg-white/[0.05] border border-white/10 text-zinc-400 text-[10px] px-1.5 py-0.5 rounded-[6px] font-mono shrink-0 tabular-nums">
+              ⌘K
+            </kbd>
+          </button>
         </div>
 
         {/* =========================================================================
-            RIGHT CLUSTER: [ ⚡ Updates ] & [ 🔔 ] & [ User Profile Card ]
+            RIGHT CLUSTER: [ Updates ] & [ Bell ] & [ User Profile Chip ]
             ========================================================================= */}
-        <div className="flex items-center gap-3 relative ml-auto">
-          
+        <div className="flex items-center gap-2.5 relative ml-auto">
           {/* Top Header "Updates" Button & Quick Dropdown */}
           <UpdatesDropdown onNavigate={onNavigate} />
 
           {/* Notification Bell Button */}
           <div className="relative" ref={notifRef}>
-            <button
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              transition={STUDY_SPRING}
               onClick={() => setIsNotificationsOpen((prev) => !prev)}
               aria-label="Notifications"
-              className="bg-[#15181E] border border-[#222732] text-slate-300 hover:text-white p-2.5 rounded-xl relative transition-all hover:border-slate-700 shadow-sm cursor-pointer"
+              className="study-glass-well hover:border-white/15 text-zinc-300 hover:text-white p-2.5 rounded-[14px] relative transition-colors cursor-pointer"
             >
-              <Bell className="w-5 h-5 text-slate-300" />
+              <Bell className="w-4 h-4 text-zinc-300" strokeWidth={1.75} />
               {unreadCount > 0 && (
-                unreadTeacherCount > 0 ? (
-                  <span className="bg-amber-500 text-black font-extrabold text-[10px] px-1.5 py-0.2 rounded-full absolute -top-1 -right-1 border border-[#0D0F12] shadow-lg shadow-amber-500/20 animate-pulse">
-                    +{unreadCount}
-                  </span>
-                ) : (
-                  <span className="bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full absolute -top-1 -right-1 border border-[#0D0F12] shadow-sm">
-                    +{unreadCount}
-                  </span>
-                )
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full absolute -top-1 -right-1 border border-[#090A0E] tabular-nums shadow-sm ${
+                    unreadTeacherCount > 0
+                      ? 'bg-[#F59E0B] text-[#090A0E]'
+                      : 'bg-[#FAFAFA] text-[#090A0E]'
+                  }`}
+                >
+                  +{unreadCount}
+                </span>
               )}
-            </button>
+            </motion.button>
 
             {/* Notification Dropdown Drawer */}
-            {isNotificationsOpen && (
-              <div className="absolute right-0 top-12 w-80 sm:w-96 bg-[#15181E] border border-[#222732] rounded-2xl shadow-2xl p-4 z-50 animate-in fade-in zoom-in-95 duration-150">
-                <div className="flex items-center justify-between pb-3 border-b border-[#222732] mb-3">
-                  <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-rose-400" />
-                    <span className="text-xs font-bold text-white uppercase tracking-wider">
-                      Recent Activity &amp; Alerts
-                    </span>
+            <AnimatePresence>
+              {isNotificationsOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                  transition={STUDY_SPRING}
+                  className="study-glass-floating absolute right-0 top-12 w-80 sm:w-96 rounded-[22px] p-4 z-50"
+                >
+                  <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] mb-3">
+                    <div className="flex items-center gap-2">
+                      <StudySquircle tone="amber" size="sm">
+                        <Bell className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      </StudySquircle>
+                      <span className="text-xs font-semibold text-zinc-100 uppercase tracking-wider">
+                        Recent Activity &amp; Alerts
+                      </span>
+                    </div>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllAsRead}
+                        className="text-[11px] text-amber-400 hover:text-amber-300 font-semibold cursor-pointer transition-colors"
+                      >
+                        Mark all read
+                      </button>
+                    )}
                   </div>
-                  {unreadCount > 0 && (
+
+                  <div className="space-y-2 max-h-80 overflow-y-auto study-scrollbar pr-0.5">
+                    {loadingNotifs && notifications.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-zinc-400">
+                        Loading live notifications...
+                      </div>
+                    ) : notifications.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-zinc-500">
+                        No notifications yet. Coaching approvals, Gmail invites, and instructor reviews appear here.
+                      </div>
+                    ) : (
+                      notifications.map((n) => {
+                        const isAccepted = n.type === 'join_request_accepted';
+                        const isTeacher = n.type === 'teacher_review';
+                        const isDeclined = n.type === 'join_request_declined';
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleNotificationClick(n)}
+                            className={`w-full text-left p-3 rounded-[14px] border transition-colors ${
+                              !n.is_read
+                                ? isTeacher
+                                  ? 'bg-amber-500/10 border-amber-500/35'
+                                  : isAccepted
+                                    ? 'bg-emerald-500/10 border-emerald-500/30'
+                                    : 'bg-white/[0.05] border-white/15'
+                                : 'study-glass-well opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 mb-1">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  isAccepted
+                                    ? 'text-emerald-300'
+                                    : isTeacher
+                                      ? 'text-amber-300'
+                                      : isDeclined
+                                        ? 'text-rose-300'
+                                        : 'text-zinc-100'
+                                }`}
+                              >
+                                {n.title}
+                              </span>
+                              <span className="text-[10px] text-zinc-500 font-mono shrink-0 tabular-nums">
+                                {formatRelativeTime(n.created_at)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-zinc-400 leading-relaxed">{n.message}</p>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="pt-3 mt-3 border-t border-white/[0.08] text-center">
                     <button
-                      onClick={markAllAsRead}
-                      className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
+                      type="button"
+                      onClick={() => {
+                        setIsNotificationsOpen(false);
+                        if (onNavigate) onNavigate('history');
+                      }}
+                      className="text-xs font-medium text-zinc-400 hover:text-white transition-colors cursor-pointer"
                     >
-                      Mark all read
+                      View All Audit Records →
                     </button>
-                  )}
-                </div>
-
-                <div className="space-y-2.5 max-h-80 overflow-y-auto custom-scrollbar">
-                  {loadingNotifs && notifications.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-slate-400">
-                      Loading live notifications...
-                    </div>
-                  ) : notifications.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-slate-500">
-                      No notifications yet. Coaching approvals, Gmail invites, and instructor reviews appear here.
-                    </div>
-                  ) : (
-                    notifications.map((n) => {
-                      const isAccepted = n.type === 'join_request_accepted';
-                      const isTeacher = n.type === 'teacher_review';
-                      const isDeclined = n.type === 'join_request_declined';
-                      return (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => handleNotificationClick(n)}
-                          className={`w-full text-left p-3 rounded-xl border transition-all ${
-                            !n.is_read
-                              ? isTeacher
-                                ? 'bg-amber-500/10 border-amber-500/40'
-                                : isAccepted
-                                  ? 'bg-emerald-500/10 border-emerald-500/30'
-                                  : 'bg-[#181C24] border-rose-500/20'
-                              : 'bg-[#111318] border-[#222732] opacity-75'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2 mb-1">
-                            <span
-                              className={`text-xs font-bold ${
-                                isAccepted
-                                  ? 'text-emerald-300'
-                                  : isTeacher
-                                    ? 'text-amber-300'
-                                    : isDeclined
-                                      ? 'text-rose-300'
-                                      : 'text-slate-100'
-                              }`}
-                            >
-                              {n.title}
-                            </span>
-                            <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                              {formatRelativeTime(n.created_at)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-relaxed">{n.message}</p>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="pt-3 mt-3 border-t border-[#222732] text-center">
-                  <button
-                    onClick={() => {
-                      setIsNotificationsOpen(false);
-                      if (onNavigate) onNavigate('history');
-                    }}
-                    className="text-xs font-semibold text-slate-400 hover:text-white transition-colors cursor-pointer"
-                  >
-                    View All Audit Records →
-                  </button>
-                </div>
-              </div>
-            )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          {/* User Profile Card */}
-          <div
+          {/* User Profile Chip */}
+          <motion.button
+            type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.98 }}
+            transition={STUDY_SPRING}
             onClick={() => onNavigate && onNavigate('profile_workspace')}
-            className="flex items-center gap-3 bg-[#15181E] border border-[#222732] px-3.5 py-1.5 rounded-2xl hover:border-slate-700 transition-all cursor-pointer shadow-sm group"
+            className="study-glass-well hover:border-white/15 flex items-center gap-3 px-3 py-1.5 rounded-[16px] transition-colors cursor-pointer group text-left"
           >
-            {/* Text Column (Left Side of Card) */}
-            <div className="text-right">
-              <div className="text-sm font-bold text-white leading-tight group-hover:text-rose-400 transition-colors">
+            <div className="text-right hidden sm:block">
+              <div className="text-xs sm:text-sm font-semibold text-zinc-100 leading-tight group-hover:text-amber-300 transition-colors">
                 {resolvedUsername}
               </div>
-              <div className="text-xs text-slate-400 font-medium leading-tight">
-                Free Plan • Band 7.5
+              <div className="text-[11px] text-zinc-400 font-medium leading-tight tabular-nums">
+                Free Plan · Band 7.5
               </div>
             </div>
 
-            {/* Avatar Circle (Right Side of Card) */}
             <div className="relative shrink-0">
               {avatarUrl && !avatarError ? (
                 <img
                   src={avatarUrl}
                   alt={resolvedUsername}
                   onError={() => setAvatarError(true)}
-                  className="w-9 h-9 rounded-full object-cover border border-[#222732] group-hover:border-rose-500/50 transition-colors"
+                  className="w-8 h-8 rounded-[11px] object-cover border border-white/15 group-hover:border-amber-400/50 transition-colors"
                 />
               ) : (
-                <div className="bg-rose-950/40 text-rose-400 border border-rose-800/40 w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm select-none">
+                <StudySquircle tone="amber" size="sm" className="font-bold">
                   {resolvedUsername.charAt(0).toUpperCase()}
-                </div>
+                </StudySquircle>
               )}
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[#15181E] absolute -bottom-0.5 -right-0.5" />
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#090A0E] absolute -bottom-0.5 -right-0.5" />
             </div>
-          </div>
-
+          </motion.button>
         </div>
-
       </div>
 
       {/* =========================================================================
           GLOBAL SEARCH COMMAND PALETTE MODAL (Ctrl+K / ⌘K)
           ========================================================================= */}
-      {isSearchOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-20 p-4 animate-in fade-in duration-150">
-          <div className="bg-[#15181E] border border-[#222732] rounded-2xl w-full max-w-xl overflow-hidden shadow-2xl">
-            {/* Search Input Bar */}
-            <div className="p-4 border-b border-[#222732] flex items-center gap-3 bg-[#111318]">
-              <Search className="w-5 h-5 text-slate-400 shrink-0" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                placeholder="Search Cambridge tests, modules, vocabulary drills, community..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-transparent border-none text-white text-sm placeholder-slate-500 focus:outline-none"
-              />
-              <button
-                onClick={() => setIsSearchOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E222B] transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Filtered Search Results */}
-            <div className="p-3 max-h-80 overflow-y-auto space-y-1.5">
-              <div className="text-[10px] text-slate-500 font-mono uppercase tracking-wider px-3 py-1">
-                Suggested Platforms &amp; Tests
+      <AnimatePresence>
+        {isSearchOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-50 bg-[#090A0E]/80 backdrop-blur-md flex items-start justify-center pt-20 p-4"
+            onClick={() => setIsSearchOpen(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 12, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              transition={STUDY_SPRING}
+              onClick={(e) => e.stopPropagation()}
+              className="study-glass-floating rounded-[22px] w-full max-w-xl overflow-hidden"
+            >
+              {/* Search Input Bar */}
+              <div className="p-4 border-b border-white/[0.08] flex items-center gap-3 bg-white/[0.02]">
+                <Search className="w-5 h-5 text-amber-400 shrink-0" strokeWidth={1.75} />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  placeholder="Search Cambridge tests, modules, vocabulary drills, community..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-transparent border-none text-white text-sm placeholder-zinc-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsSearchOpen(false)}
+                  className="p-1.5 rounded-[10px] text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+                >
+                  <X className="w-4 h-4" strokeWidth={1.75} />
+                </button>
               </div>
-              {filteredSearchResults.map((item, idx) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={idx}
-                    onClick={() => {
-                      setIsSearchOpen(false);
-                      if (onNavigate) onNavigate(item.key);
-                    }}
-                    className="w-full p-2.5 rounded-xl hover:bg-[#1C212B] transition-colors flex items-center justify-between text-left group"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-lg bg-[#0D0F12] border border-[#222732] flex items-center justify-center text-slate-400 group-hover:text-rose-400 transition-colors">
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-white group-hover:text-rose-300 transition-colors">
-                          {item.title}
-                        </p>
-                        <p className="text-[10px] text-slate-400 font-mono">{item.category}</p>
-                      </div>
-                    </div>
-                    <ExternalLink className="w-3.5 h-3.5 text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-                  </button>
-                );
-              })}
 
-              {filteredSearchResults.length === 0 && (
-                <div className="p-6 text-center text-slate-500 text-xs">
-                  No matching IELTS modules found for "{searchQuery}".
+              {/* Filtered Search Results */}
+              <div className="p-3 max-h-80 overflow-y-auto study-scrollbar space-y-1">
+                <div className="text-[10px] text-zinc-500 font-mono uppercase tracking-wider px-3 py-1">
+                  Suggested Platforms &amp; Tests
                 </div>
-              )}
-            </div>
+                {filteredSearchResults.map((item, idx) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setIsSearchOpen(false);
+                        if (onNavigate) onNavigate(item.key);
+                      }}
+                      className="w-full p-2.5 rounded-[14px] hover:bg-white/[0.05] transition-colors flex items-center justify-between text-left group"
+                    >
+                      <div className="flex items-center gap-3">
+                        <StudySquircle tone="neutral" size="sm" className="group-hover:border-amber-400/35 transition-colors">
+                          <Icon className="w-4 h-4 text-zinc-300 group-hover:text-amber-400 transition-colors" strokeWidth={1.75} />
+                        </StudySquircle>
+                        <div>
+                          <p className="text-xs font-semibold text-zinc-100 group-hover:text-amber-300 transition-colors">
+                            {item.title}
+                          </p>
+                          <p className="text-[10px] text-zinc-400 font-mono">{item.category}</p>
+                        </div>
+                      </div>
+                      <ExternalLink className="w-3.5 h-3.5 text-zinc-500 opacity-0 group-hover:opacity-100 transition-opacity" strokeWidth={1.75} />
+                    </button>
+                  );
+                })}
 
-            {/* Modal Footer */}
-            <div className="p-3 bg-[#0D0F12] border-t border-[#222732] flex items-center justify-between text-[11px] text-slate-500 font-mono">
-              <div className="flex items-center gap-2">
-                <span>Navigate: <kbd className="px-1 py-0.5 rounded bg-[#181C24] border border-[#222732] text-slate-400">↑</kbd> <kbd className="px-1 py-0.5 rounded bg-[#181C24] border border-[#222732] text-slate-400">↓</kbd></span>
-                <span>Select: <kbd className="px-1 py-0.5 rounded bg-[#181C24] border border-[#222732] text-slate-400">↵</kbd></span>
+                {filteredSearchResults.length === 0 && (
+                  <div className="p-6 text-center text-zinc-500 text-xs">
+                    No matching IELTS modules found for &ldquo;{searchQuery}&rdquo;.
+                  </div>
+                )}
               </div>
-              <div>Press <kbd className="px-1 py-0.5 rounded bg-[#181C24] border border-[#222732] text-slate-400">ESC</kbd> to close</div>
-            </div>
-          </div>
-        </div>
-      )}
+
+              {/* Modal Footer */}
+              <div className="px-4 py-3 bg-black/30 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-zinc-500 font-mono">
+                <div className="flex items-center gap-3">
+                  <span>
+                    Navigate:{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-300">↑</kbd>{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-300">↓</kbd>
+                  </span>
+                  <span>
+                    Select:{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-300">↵</kbd>
+                  </span>
+                </div>
+                <div>
+                  Press{' '}
+                  <kbd className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-zinc-300">ESC</kbd>{' '}
+                  to close
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

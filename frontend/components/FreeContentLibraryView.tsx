@@ -1,52 +1,65 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Play,
+  Sparkles,
+  Clock,
+  BookOpen,
+  ChevronRight,
+  ChevronLeft,
+  Video,
+  ExternalLink,
+  Search,
+  Bookmark,
+  Maximize2,
+  X,
+  Headphones,
+  PenTool,
+  Mic,
+  AlignLeft,
+  MessageSquare,
+  Target,
+  FlaskConical,
+  ClipboardList,
+  Bot,
+  FileText,
+} from 'lucide-react';
+import {
+  EngagementAmbientField,
+  EngagementGlassCard,
+  EngagementGlassModal,
+  EngagementSquircle,
+  ENGAGEMENT_SPRING,
+  ENGAGEMENT_TAB_SPRING,
+} from './shared/EngagementGlassPrimitives';
 
-// Local Inline SVG Icon Components
-const PlayIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} viewBox="0 0 24 24" fill="currentColor">
-    <path d="M8 5v14l11-7z" />
-  </svg>
+// Local Icon Wrappers (preserved for backward compatibility inside module notes)
+const PlayIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <Play className={className} fill="currentColor" strokeWidth={1.75} />
 );
 
-const SparklesIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
-  </svg>
+const SparklesIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <Sparkles className={className} strokeWidth={1.75} />
 );
 
-const ClockIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-  </svg>
+const ClockIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <Clock className={className} strokeWidth={1.75} />
 );
 
-const LockIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-  </svg>
+const BookOpenIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <BookOpen className={className} strokeWidth={1.75} />
 );
 
-const BookOpenIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-  </svg>
+const ChevronRightIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <ChevronRight className={className} strokeWidth={1.75} />
 );
 
-const ChevronRightIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-  </svg>
+const VideoIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <Video className={className} strokeWidth={1.75} />
 );
 
-const VideoIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-  </svg>
-);
-
-const ArrowTopRightOnSquareIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-  </svg>
+const ArrowTopRightOnSquareIcon = ({ className = 'w-4 h-4' }: { className?: string }) => (
+  <ExternalLink className={className} strokeWidth={1.75} />
 );
 
 export interface VideoItem {
@@ -1500,67 +1513,79 @@ export const MODULE_SUMMARIES: Record<string, ModuleSummaryData> = {
 interface ModuleNotesViewProps {
   moduleId: string;
   subSections: string[];
+  onOpenReaderModal?: () => void;
 }
 
-function ModuleNotesView({ moduleId, subSections }: ModuleNotesViewProps) {
+function ModuleNotesView({ moduleId, subSections, onOpenReaderModal }: ModuleNotesViewProps) {
   const summary = MODULE_SUMMARIES[moduleId];
   const notesContent = NOTES_CONTENT[moduleId];
 
   if (notesContent) {
     return (
-      <div className="bg-[#0d131f] border border-slate-800/60 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center gap-2 mb-6">
-          <div className="p-2 bg-violet-600/20 rounded-xl">
-            <svg className="w-5 h-5 text-violet-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-            </svg>
+      <EngagementGlassCard className="rounded-[22px] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6 pb-4 border-b border-white/[0.07]">
+          <div className="flex items-center gap-3">
+            <EngagementSquircle tone="amber" size="md">
+              <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+            </EngagementSquircle>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {summary ? `${summary.moduleNumber} — ${summary.title}` : `Module ${moduleId}`} Notes
+              </h3>
+              <p className="text-[11px] text-zinc-400">Structured study guide & exam reference</p>
+            </div>
           </div>
-          <h3 className="text-sm font-bold text-white">
-            {summary ? `${summary.moduleNumber} — ${summary.title}` : `Module ${moduleId}`} Notes
-          </h3>
+          {onOpenReaderModal && (
+            <button
+              type="button"
+              onClick={onOpenReaderModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.10] text-xs font-medium text-zinc-100 transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
+              <span>Reader Mode</span>
+            </button>
+          )}
         </div>
         {notesContent}
-      </div>
+      </EngagementGlassCard>
     );
   }
 
   return (
-    <div className="bg-[#0d131f] border border-slate-800/60 rounded-2xl p-6 shadow-xl space-y-4">
-      <div className="flex items-center gap-2 mb-4">
-        <div className="p-2 bg-violet-600/20 rounded-xl">
-          <svg className="w-5 h-5 text-violet-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-          </svg>
-        </div>
-        <h3 className="text-sm font-bold text-white">
+    <EngagementGlassCard className="rounded-[22px] p-6 space-y-4">
+      <div className="flex items-center gap-3 mb-4">
+        <EngagementSquircle tone="neutral" size="md">
+          <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+        </EngagementSquircle>
+        <h3 className="text-sm font-semibold text-zinc-100">
           {summary ? `${summary.moduleNumber} — ${summary.title}` : `Module ${moduleId}`} Notes
         </h3>
       </div>
 
-      <p className="text-xs text-slate-400 leading-relaxed">
+      <p className="text-xs text-zinc-400 leading-relaxed">
         এই section-এ প্রতিটি sub-topic-এর জন্য structured notes থাকবে। এখনো content যোগ করা হয়নি — শীঘ্রই আসছে।
       </p>
 
-      <div className="space-y-3 mt-4">
+      <div className="space-y-2.5 mt-4">
         {subSections.map((subId) => (
           <div
             key={subId}
-            className="flex items-center gap-3 p-3 rounded-xl bg-slate-800/40 border border-slate-700/40"
+            className="eg-glass-well flex items-center gap-3 p-3 rounded-[14px]"
           >
-            <div className="w-8 h-8 rounded-lg bg-slate-700/60 flex items-center justify-center flex-shrink-0">
-              <span className="text-[10px] font-bold text-slate-300">{subId}</span>
+            <div className="w-8 h-8 rounded-[10px] bg-white/[0.06] border border-white/[0.08] flex items-center justify-center flex-shrink-0">
+              <span className="text-[10px] font-bold text-zinc-300 tabular-nums">{subId}</span>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium text-slate-300 truncate">Sub-section {subId}</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">Notes coming soon</p>
+              <p className="text-xs font-medium text-zinc-200 truncate">Sub-section {subId}</p>
+              <p className="text-[10px] text-zinc-500 mt-0.5">Notes coming soon</p>
             </div>
-            <div className="px-2 py-0.5 rounded-full bg-slate-700/40 text-[10px] text-slate-500 font-medium">
+            <div className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.07] text-[10px] text-zinc-400 font-medium">
               Coming soon
             </div>
           </div>
         ))}
       </div>
-    </div>
+    </EngagementGlassCard>
   );
 }
 
@@ -8844,8 +8869,113 @@ interface FreeContentLibraryViewProps {
   onNavigate?: (view: string, context?: any) => void;
 }
 
-export default function FreeContentLibraryView({ userEmail, onNavigate }: FreeContentLibraryViewProps) {
+type ModuleId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+type LibraryCategory = 'all' | 'foundations' | 'core_skills' | 'language' | 'strategy' | 'saved';
+
+interface ModuleNavMeta {
+  id: ModuleId;
+  code: string;
+  label: string;
+  subtitle: string;
+  duration: string;
+  category: Exclude<LibraryCategory, 'all' | 'saved'>;
+  data: SubTopic[];
+}
+
+const LIBRARY_MODULES: ModuleNavMeta[] = [
+  { id: 0, code: '00', label: '00 IELTS পরিচিতি', subtitle: 'শুরু থেকে — IELTS কী, কেন এবং কীভাবে', duration: '~৫৫ মিনিট', category: 'foundations', data: MODULE_00_DATA },
+  { id: 1, code: '01', label: '01 Listening Module', subtitle: '৮টি section, ৪০টি প্রশ্ন, ৩০ মিনিট', duration: '~১ ঘণ্টা', category: 'core_skills', data: MODULE_01_DATA },
+  { id: 2, code: '02', label: '02 Reading Module', subtitle: '৩টি passage, ৪০টি প্রশ্ন, ৬০ মিনিট', duration: '~১.৫ ঘণ্টা', category: 'core_skills', data: READING_MODULE_DATA },
+  { id: 3, code: '03', label: '03 Writing Module', subtitle: 'Task 1 & Task 2, 60 মিনিট', duration: '~৯ ঘণ্টা', category: 'core_skills', data: WRITING_MODULE_DATA },
+  { id: 4, code: '04', label: '04 Speaking Module', subtitle: '3 parts, 11–14 min', duration: '~৮ ঘণ্টা', category: 'core_skills', data: SPEAKING_MODULE_DATA },
+  { id: 5, code: '05', label: '05 Grammar Foundations', subtitle: 'Tenses, Conditionals, Passive Voice & more', duration: '~৮ ঘণ্টা', category: 'language', data: GRAMMAR_MODULE_DATA },
+  { id: 6, code: '06', label: '06 Vocabulary Building', subtitle: 'Lexical Resource বাড়ানোর উপায়', duration: '~৬ ঘণ্টা', category: 'language', data: VOCABULARY_MODULE_DATA },
+  { id: 7, code: '07', label: '07 Pronunciation Training', subtitle: 'Speaking band বাড়ানোর key', duration: '~৪০ মিনিট', category: 'language', data: PRONUNCIATION_MODULE_DATA },
+  { id: 8, code: '08', label: '08 Test-Taking Strategy', subtitle: 'Exam day-এর সেরা প্রস্তুতি strategy', duration: '~৪৫ মিনিট', category: 'strategy', data: TEST_TAKING_STRATEGY_MODULE_DATA },
+  { id: 9, code: '09', label: '09 Mock Tests & Practice Library', subtitle: 'Cambridge-ভিত্তিক mock tests — real exam conditions-এ প্র্যাকটিস', duration: '~৯০+ মিনিট', category: 'strategy', data: MOCKTEST_MODULE_DATA },
+  { id: 10, code: '10', label: '10 Result, EOR & Retake', subtitle: 'Test-এর পরে যা যা — Result, EOR এবং Retake', duration: '~৪০ মিনিট', category: 'strategy', data: POST_TEST_MODULE_DATA },
+];
+
+const CATEGORY_PILLS: { id: LibraryCategory; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'foundations', label: 'Foundations' },
+  { id: 'core_skills', label: 'Core Skills' },
+  { id: 'language', label: 'Language' },
+  { id: 'strategy', label: 'Exam & Mocks' },
+  { id: 'saved', label: 'Saved' },
+];
+
+const renderModuleGlyph = (moduleId: ModuleId, className = 'w-4 h-4') => {
+  switch (moduleId) {
+    case 0: return <Sparkles className={className} strokeWidth={1.75} />;
+    case 1: return <Headphones className={className} strokeWidth={1.75} />;
+    case 2: return <BookOpen className={className} strokeWidth={1.75} />;
+    case 3: return <PenTool className={className} strokeWidth={1.75} />;
+    case 4: return <Mic className={className} strokeWidth={1.75} />;
+    case 5: return <AlignLeft className={className} strokeWidth={1.75} />;
+    case 6: return <MessageSquare className={className} strokeWidth={1.75} />;
+    case 7: return <Mic className={className} strokeWidth={1.75} />;
+    case 8: return <Target className={className} strokeWidth={1.75} />;
+    case 9: return <FlaskConical className={className} strokeWidth={1.75} />;
+    case 10: return <ClipboardList className={className} strokeWidth={1.75} />;
+  }
+};
+
+export default function FreeContentLibraryView({ userEmail: _userEmail, onNavigate }: FreeContentLibraryViewProps) {
   const leftColumnRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const [activeModule, setActiveModule] = useState<ModuleId>(0);
+  const [selectedVideo, setSelectedVideo] = useState<VideoItem>(MODULE_00_DATA[0].videos[0]);
+  const [activeSubTopicId, setActiveSubTopicId] = useState<string>('0.1');
+  const [embedFailed, setEmbedFailed] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<'videos' | 'notes'>('videos');
+  const [categoryFilter, setCategoryFilter] = useState<LibraryCategory>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [previewModalVideo, setPreviewModalVideo] = useState<VideoItem | null>(null);
+  const [notesReaderOpen, setNotesReaderOpen] = useState<boolean>(false);
+  const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('stephen_library_bookmarks');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [bookmarkPopId, setBookmarkPopId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchInputRef.current) {
+        if (searchQuery) {
+          setSearchQuery('');
+        } else {
+          searchInputRef.current?.blur();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [searchQuery]);
+
+  const toggleBookmark = (videoId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setBookmarkPopId(videoId);
+    setTimeout(() => setBookmarkPopId((cur) => (cur === videoId ? null : cur)), 420);
+    setBookmarkedIds((prev) => {
+      const next = prev.includes(videoId) ? prev.filter((id) => id !== videoId) : [...prev, videoId];
+      try {
+        localStorage.setItem('stephen_library_bookmarks', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const handleVideoSelect = (video: VideoItem, subTopicId: string) => {
     setEmbedFailed(false);
@@ -8856,11 +8986,6 @@ export default function FreeContentLibraryView({ userEmail, onNavigate }: FreeCo
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-  const [activeModule, setActiveModule] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10>(0);
-  const [selectedVideo, setSelectedVideo] = useState<VideoItem>(MODULE_00_DATA[0].videos[0]);
-  const [activeSubTopicId, setActiveSubTopicId] = useState<string>('0.1');
-  const [embedFailed, setEmbedFailed] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'videos' | 'notes'>('videos');
 
   const handleLearnWithAI = (video: VideoItem) => {
     try {
@@ -8870,7 +8995,7 @@ export default function FreeContentLibraryView({ userEmail, onNavigate }: FreeCo
         channel: video.channel,
         duration: video.duration,
         url: `https://www.youtube.com/watch?v=${video.youtubeId}`,
-        fromContentLibrary: true
+        fromContentLibrary: true,
       };
       localStorage.setItem('stephen_active_learn_ai_video', JSON.stringify(payload));
     } catch (e) {
@@ -8883,9 +9008,13 @@ export default function FreeContentLibraryView({ userEmail, onNavigate }: FreeCo
     }
   };
 
-  const currentModuleData = activeModule === 0 ? MODULE_00_DATA : activeModule === 1 ? MODULE_01_DATA : activeModule === 2 ? READING_MODULE_DATA : activeModule === 3 ? WRITING_MODULE_DATA : activeModule === 4 ? SPEAKING_MODULE_DATA : activeModule === 5 ? GRAMMAR_MODULE_DATA : activeModule === 6 ? VOCABULARY_MODULE_DATA : activeModule === 7 ? PRONUNCIATION_MODULE_DATA : activeModule === 8 ? TEST_TAKING_STRATEGY_MODULE_DATA : activeModule === 9 ? MOCKTEST_MODULE_DATA : POST_TEST_MODULE_DATA;
+  const activeModuleMeta = useMemo(
+    () => LIBRARY_MODULES.find((m) => m.id === activeModule) || LIBRARY_MODULES[0],
+    [activeModule]
+  );
+
+  const currentModuleData = activeModuleMeta.data;
   const moduleTitle = activeModule === 0 ? 'IELTS পরিচিতি' : activeModule === 1 ? 'Listening Module' : activeModule === 2 ? 'Reading Module' : activeModule === 3 ? 'Writing Module' : activeModule === 4 ? 'Speaking Module' : activeModule === 5 ? 'Grammar Foundations' : activeModule === 6 ? 'Vocabulary Building' : activeModule === 7 ? 'Pronunciation Training' : activeModule === 8 ? 'Test-Taking Strategy' : activeModule === 9 ? 'Mock Tests & Practice Library' : 'Result, EOR & Retake';
-  const moduleEmoji = activeModule === 0 ? '🌸' : activeModule === 1 ? '🎧' : activeModule === 2 ? '📖' : activeModule === 3 ? '📝' : activeModule === 4 ? '🎙' : activeModule === 5 ? '📐' : activeModule === 6 ? '🔤' : activeModule === 7 ? '🗣️' : activeModule === 8 ? '🎯' : activeModule === 9 ? '🧪' : '📋';
   const currentModuleSummary = MODULE_SUMMARIES[activeModule.toString()];
 
   const handleSubTopicClick = (subTopicId: string) => {
@@ -8896,961 +9025,751 @@ export default function FreeContentLibraryView({ userEmail, onNavigate }: FreeCo
     }
   };
 
-  const handleModuleSwitch = (module: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10) => {
+  const handleModuleSwitch = (module: ModuleId) => {
     setActiveModule(module);
     setActiveTab('videos');
     setEmbedFailed(false);
-    const data = module === 0 ? MODULE_00_DATA : module === 1 ? MODULE_01_DATA : module === 2 ? READING_MODULE_DATA : module === 3 ? WRITING_MODULE_DATA : module === 4 ? SPEAKING_MODULE_DATA : module === 5 ? GRAMMAR_MODULE_DATA : module === 6 ? VOCABULARY_MODULE_DATA : module === 7 ? PRONUNCIATION_MODULE_DATA : module === 8 ? TEST_TAKING_STRATEGY_MODULE_DATA : module === 9 ? MOCKTEST_MODULE_DATA : POST_TEST_MODULE_DATA;
-    setSelectedVideo(data[0].videos[0]);
-    setActiveSubTopicId(data[0].id);
+    const mod = LIBRARY_MODULES.find((m) => m.id === module) || LIBRARY_MODULES[0];
+    setSelectedVideo(mod.data[0].videos[0]);
+    setActiveSubTopicId(mod.data[0].id);
+    if (leftColumnRef.current) {
+      leftColumnRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const filteredSidebarModules = useMemo(() => {
+    if (categoryFilter === 'all' || categoryFilter === 'saved') return LIBRARY_MODULES;
+    return LIBRARY_MODULES.filter((m) => m.category === categoryFilter);
+  }, [categoryFilter]);
+
+  const handleCategoryChange = (cat: LibraryCategory) => {
+    setCategoryFilter(cat);
+    if (cat !== 'all' && cat !== 'saved') {
+      const matching = LIBRARY_MODULES.filter((m) => m.category === cat);
+      if (matching.length > 0 && !matching.some((m) => m.id === activeModule)) {
+        handleModuleSwitch(matching[0].id);
+      }
+    }
+  };
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const displayedSubTopics = useMemo(() => {
+    if (!normalizedQuery && categoryFilter !== 'saved') {
+      return currentModuleData.map((st) => ({
+        subTopic: st,
+        moduleId: activeModule,
+        videos: st.videos,
+      }));
+    }
+
+    const scopeModules = normalizedQuery ? LIBRARY_MODULES : [activeModuleMeta];
+    const results: { subTopic: SubTopic; moduleId: ModuleId; videos: VideoItem[] }[] = [];
+
+    const sourceList = categoryFilter === 'saved' && !normalizedQuery ? LIBRARY_MODULES : scopeModules;
+    for (const mod of sourceList) {
+      for (const st of mod.data) {
+        const matchedVideos = st.videos.filter((v) => {
+          const matchesSaved = categoryFilter !== 'saved' || bookmarkedIds.includes(v.id);
+          if (!matchesSaved) return false;
+          if (!normalizedQuery) return true;
+          return (
+            v.title.toLowerCase().includes(normalizedQuery) ||
+            v.channel.toLowerCase().includes(normalizedQuery) ||
+            v.description.toLowerCase().includes(normalizedQuery) ||
+            st.title.toLowerCase().includes(normalizedQuery)
+          );
+        });
+        if (matchedVideos.length > 0) {
+          results.push({ subTopic: st, moduleId: mod.id, videos: matchedVideos });
+        }
+      }
+    }
+    return results;
+  }, [normalizedQuery, categoryFilter, currentModuleData, activeModule, activeModuleMeta, bookmarkedIds]);
+
+  const prevModuleId = (activeModule > 0 ? activeModule - 1 : 0) as ModuleId;
+  const nextModuleId = (activeModule < 10 ? activeModule + 1 : 10) as ModuleId;
+  const prevModuleMeta = LIBRARY_MODULES.find((m) => m.id === prevModuleId);
+  const nextModuleMeta = LIBRARY_MODULES.find((m) => m.id === nextModuleId);
+
   return (
-    <div className="h-[calc(100vh-32px)] bg-neutral-900 text-neutral-100 p-4 sm:p-6 lg:p-8 flex flex-col overflow-hidden">
-      {/* Breadcrumb Header */}
-      <div className="max-w-7xl mb-6">
-        <div className="flex items-center gap-2 text-xs text-neutral-400 mb-2">
-          <span>Dashboard</span>
-          <ChevronRightIcon className="w-3 h-3 text-neutral-500" />
-          <span className="font-semibold text-neutral-200">Free Content Library</span>
+    <div className="eg-shell h-[calc(100vh-32px)] p-4 sm:p-6 lg:p-8 flex flex-col overflow-hidden">
+      <EngagementAmbientField />
+
+      {/* Top Glass Header + Recessed ⌘K Search + Morphing Category Capsule */}
+      <div className="relative z-10 max-w-7xl w-full mx-auto mb-5 space-y-4 shrink-0">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs text-zinc-400 mb-1.5">
+              <span>Dashboard</span>
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-600" strokeWidth={1.75} />
+              <span className="font-medium text-zinc-200">Free Content Library</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <EngagementSquircle tone="amber" size="md">
+                {renderModuleGlyph(activeModule, 'w-4 h-4')}
+              </EngagementSquircle>
+              <h1 className="text-xl sm:text-2xl font-bold text-zinc-100 tracking-tight truncate">
+                {moduleTitle}
+              </h1>
+            </div>
+          </div>
+
+          {/* Recessed ⌘K Search Input */}
+          <div className="eg-glass-well rounded-[14px] px-3.5 py-2 flex items-center gap-2.5 w-full md:w-80 focus-within:border-white/20 transition-colors">
+            <Search className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.75} />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search videos, topics, channels..."
+              className="bg-transparent text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none flex-1 min-w-0"
+              aria-label="Search library resources"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-zinc-400 hover:text-zinc-100 p-0.5 rounded cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+            ) : (
+              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-white/[0.06] border border-white/[0.1] text-[10px] font-mono text-zinc-400 shrink-0">
+                ⌘K
+              </kbd>
+            )}
+          </div>
         </div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
-          <span>{moduleEmoji}</span> {moduleTitle}
-        </h1>
+
+        {/* Morphing Category Filter Capsule */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="eg-glass-well inline-flex flex-wrap items-center gap-1 rounded-full p-1" role="tablist" aria-label="Library categories">
+            {CATEGORY_PILLS.map((pill) => {
+              const isActive = categoryFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => handleCategoryChange(pill.id)}
+                  className={`relative z-10 px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isActive ? 'text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="libraryCategoryPill"
+                      transition={ENGAGEMENT_TAB_SPRING}
+                      className="absolute inset-0 rounded-full bg-white/[0.11] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] -z-10"
+                    />
+                  )}
+                  {pill.id === 'saved' && (
+                    <Bookmark className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.75} />
+                  )}
+                  <span>{pill.label}</span>
+                  {pill.id === 'saved' && bookmarkedIds.length > 0 && (
+                    <span className="text-[10px] tabular-nums px-1.5 py-0.2 rounded-full bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/25">
+                      {bookmarkedIds.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Media Tab Switcher: Videos vs Notes */}
+          <div className="eg-glass-well inline-flex items-center gap-1 rounded-full p-1">
+            {(['videos', 'notes'] as const).map((tab) => {
+              const active = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setActiveTab(tab)}
+                  className={`relative z-10 px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    active ? 'text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="libraryMediaTabPill"
+                      transition={ENGAGEMENT_TAB_SPRING}
+                      className="absolute inset-0 rounded-full bg-white/[0.11] border border-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] -z-10"
+                    />
+                  )}
+                  {tab === 'videos' ? (
+                    <Video className={`w-3.5 h-3.5 ${active ? 'text-[#F59E0B]' : ''}`} strokeWidth={1.75} />
+                  ) : (
+                    <FileText className={`w-3.5 h-3.5 ${active ? 'text-[#F59E0B]' : ''}`} strokeWidth={1.75} />
+                  )}
+                  <span className="capitalize">{tab}</span>
+                  {tab === 'videos' && (
+                    <span className="text-[10px] tabular-nums px-1.5 rounded-full bg-white/[0.08] text-zinc-300">
+                      {currentModuleSummary?.videoCount ?? 0}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Main Two-Column Layout */}
-      <div className="max-w-7xl mx-auto flex flex-col lg:flex-row gap-8 flex-1 min-h-0">
-        
+      <div className="relative z-10 max-w-7xl w-full mx-auto flex flex-col lg:flex-row gap-6 flex-1 min-h-0">
         {/* LEFT COLUMN: HERO PLAYER & SUBTOPICS */}
-        <div ref={leftColumnRef} className="flex-1 min-w-0 overflow-y-auto pr-2 space-y-6">
-
+        <div ref={leftColumnRef} className="flex-1 min-w-0 overflow-y-auto eg-scroll pr-1 sm:pr-2 space-y-6 pb-6">
           {/* Module Summary Header Card */}
-          {currentModuleSummary && (
-            <div className="bg-[#0d131f] border border-slate-800/60 rounded-2xl p-6 shadow-xl">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-slate-300">
-                  {activeModule === 0 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.455 2.456L21.75 6l-1.036.259a3.375 3.375 0 00-2.455 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" /></svg>}
-                  {activeModule === 1 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z" /></svg>}
-                  {activeModule === 2 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>}
-                  {activeModule === 3 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>}
-                  {activeModule === 4 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>}
-                  {activeModule === 5 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12" /></svg>}
-                  {activeModule === 6 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" /></svg>}
-                  {activeModule === 7 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" /></svg>}
-                  {activeModule === 8 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9 9 0 100-18 9 9 0 000 18z" /><path strokeLinecap="round" strokeLinejoin="round" d="M12 15a3 3 0 100-6 3 3 0 000 6z" /><path strokeLinecap="round" strokeLinejoin="round" d="M12 18v.01" /></svg>}
-                  {activeModule === 9 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" /></svg>}
-                  {activeModule === 10 && <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" /></svg>}
+          {currentModuleSummary && !normalizedQuery && categoryFilter !== 'saved' && (
+            <EngagementGlassCard className="rounded-[22px] p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-3">
+                  <EngagementSquircle tone="amber" size="md">
+                    {renderModuleGlyph(activeModule, 'w-4 h-4')}
+                  </EngagementSquircle>
+                  <div>
+                    <p className="text-[10px] font-bold tracking-wider text-zinc-400 uppercase tabular-nums">
+                      {currentModuleSummary.moduleNumber}
+                    </p>
+                    <p className="text-[11px] font-semibold tracking-wide uppercase text-[#F59E0B]">
+                      {currentModuleSummary.level}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
-                    {currentModuleSummary.moduleNumber}
-                  </p>
-                  <p className={`text-[10px] font-semibold tracking-wide uppercase ${
-                    currentModuleSummary.level === 'BEGINNER' ? 'text-orange-400' : 'text-cyan-400'
-                  }`}>
-                    {currentModuleSummary.level}
-                  </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-300 tabular-nums">
+                  <span className="eg-glass-well px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.75} />
+                    {currentModuleSummary.duration}
+                  </span>
+                  <span className="eg-glass-well px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <Play className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
+                    {currentModuleSummary.videoCount} videos
+                  </span>
+                  <span className="eg-glass-well px-3 py-1 rounded-full flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.75} />
+                    {currentModuleSummary.noteLanguage}
+                  </span>
                 </div>
               </div>
 
-              <p className="text-sm font-medium text-slate-200 leading-relaxed mt-3 mb-4">
+              <p className="text-sm text-zinc-300 leading-relaxed mt-4">
                 {currentModuleSummary.description}
               </p>
-
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-                <span className="bg-slate-800/80 px-3 py-1 rounded-full border border-slate-700/50 flex items-center gap-1.5">
-                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  {currentModuleSummary.duration}
-                </span>
-                <span className="bg-slate-800/80 px-3 py-1 rounded-full border border-slate-700/50 flex items-center gap-1.5">
-                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.91 11.672a.375.375 0 010 .656l-5.603 3.113a.375.375 0 01-.557-.328V8.887c0-.286.307-.466.557-.327l5.603 3.112z" />
-                  </svg>
-                  {currentModuleSummary.videoCount} videos
-                </span>
-                <span className="bg-slate-800/80 px-3 py-1 rounded-full border border-slate-700/50 flex items-center gap-1.5">
-                  <svg className="w-3.5 h-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
-                  </svg>
-                  {currentModuleSummary.noteLanguage}
-                </span>
-              </div>
-            </div>
+            </EngagementGlassCard>
           )}
 
-          {/* Media Tab Switcher: Videos vs Notes */}
-          <div>
-            <div className="flex items-center gap-2">
-              <div className="bg-[#111827] p-1 rounded-xl flex items-center border border-slate-800/80 w-fit">
-                <button
-                  onClick={() => setActiveTab('videos')}
-                  className={`px-4 py-2 rounded-lg flex items-center gap-2 text-xs font-semibold transition-all ${
-                    activeTab === 'videos'
-                      ? 'bg-slate-800/90 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <svg className={`w-4 h-4 ${activeTab === 'videos' ? 'text-rose-500' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.91 11.672a.375.375 0 010 .656l-5.603 3.113a.375.375 0 01-.557-.328V8.887c0-.286.307-.466.557-.327l5.603 3.112z" />
-                  </svg>
-                  Videos
-                  <span className="bg-slate-700/60 text-slate-300 text-[10px] px-2 py-0.5 rounded-full font-medium ml-1">
-                    {currentModuleSummary?.videoCount ?? 0}
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => setActiveTab('notes')}
-                  className={`px-4 py-2 rounded-lg flex items-center gap-2 text-xs font-semibold transition-all ${
-                    activeTab === 'notes'
-                      ? 'bg-slate-800/90 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <svg className={`w-4 h-4 ${activeTab === 'notes' ? 'text-violet-400' : 'text-slate-400'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                  </svg>
-                  Notes
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {activeTab === 'notes' ? (
+          {activeTab === 'notes' && !normalizedQuery && categoryFilter !== 'saved' ? (
             <ModuleNotesView
               moduleId={activeModule.toString()}
               subSections={MODULE_SUBSECTIONS[activeModule.toString()] || []}
+              onOpenReaderModal={() => setNotesReaderOpen(true)}
             />
           ) : (
-            <div className="space-y-8">
-          
-          {/* Featured Video Player */}
-          <div className="bg-neutral-800/90 rounded-3xl border border-neutral-700/80 p-4 sm:p-6 shadow-xl overflow-hidden">
-            <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-black shadow-inner">
-              {embedFailed ? (
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-neutral-900 gap-4">
-                  <img
-                    src={selectedVideo.thumbnailUrl || `https://img.youtube.com/vi/${selectedVideo.youtubeId}/hqdefault.jpg`}
-                    alt={selectedVideo.title}
-                    onError={(e) => {
-                      const target = e.currentTarget;
-                      if (!target.dataset.fallbackStep) {
-                        target.dataset.fallbackStep = 'mq';
-                        target.src = `https://img.youtube.com/vi/${selectedVideo.youtubeId}/mqdefault.jpg`;
-                      } else if (target.dataset.fallbackStep === 'mq') {
-                        target.dataset.fallbackStep = 'def';
-                        target.src = `https://img.youtube.com/vi/${selectedVideo.youtubeId}/default.jpg`;
-                      }
-                    }}
-                    className="w-full h-full object-cover absolute inset-0 opacity-30"
-                  />
-                  <div className="relative z-10 flex flex-col items-center gap-3">
-                    <p className="text-sm text-neutral-300 font-medium">Video unavailable for embed</p>
-                    <a
-                      href={`https://www.youtube.com/watch?v=${selectedVideo.youtubeId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 text-white text-sm font-semibold hover:bg-rose-500 transition"
-                    >
-                      <PlayIcon className="w-4 h-4 fill-current" />
-                      Watch on YouTube
-                    </a>
-                  </div>
-                </div>
-              ) : (
-                <iframe
-                  src={selectedVideo.embedUrlQuery ? selectedVideo.embedUrlQuery : `https://www.youtube-nocookie.com/embed/${selectedVideo.youtubeId}?rel=0`}
-                  title={selectedVideo.title}
-                  className="w-full h-full border-0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  onLoad={() => setEmbedFailed(false)}
-                  onError={() => setEmbedFailed(true)}
-                />
-              )}
-            </div>
-
-            {/* Dynamic Stream Fallback Alert Bar */}
-            <div className="mt-3.5 px-4 py-2.5 rounded-2xl bg-[#15181E] border border-[#222732] flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-neutral-300">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                <span className="text-neutral-400">If external embed playback is restricted by YouTube:</span>
-              </div>
-              <a
-                href={`https://www.youtube.com/watch?v=${selectedVideo.youtubeId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-4 py-2 text-xs font-semibold rounded-xl bg-rose-600 hover:bg-rose-500 text-white transition-all flex items-center gap-2 shadow-md shadow-rose-600/20"
-              >
-                <span>↗</span> Watch Direct Stream on YouTube
-              </a>
-            </div>
-
-            {/* Video Details Bar */}
-            <div className="mt-4 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-bold text-white leading-snug flex-1">
-                  {selectedVideo.title}
-                </h2>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={`https://www.youtube.com/watch?v=${selectedVideo.youtubeId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-rose-600 hover:bg-rose-500 text-white transition-all flex items-center gap-1.5 shadow-md shadow-rose-600/20"
-                  >
-                    <span>↗</span> Direct Stream
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => handleLearnWithAI(selectedVideo)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md shadow-rose-950/40 transition-colors cursor-pointer"
-                  >
-                    <span>🤖 Learn with AI</span>
-                  </button>
-                  <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-400 font-bold text-xs px-2.5 py-1 rounded-full border border-amber-500/20">
-                    <SparklesIcon className="w-3.5 h-3.5 text-amber-400" />
-                    +{selectedVideo.xp} XP
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 text-xs text-neutral-400">
-                <span className="font-medium text-neutral-300">{selectedVideo.channel}</span>
-                <span>•</span>
-                <span className="flex items-center gap-1">
-                  <ClockIcon className="w-3.5 h-3.5 text-neutral-400" />
-                  {selectedVideo.duration}
-                </span>
-              </div>
-            </div>
-
-            {/* YouTube Search Fallback Link for Search-Based Embeds */}
-            {selectedVideo.youtubeSearchUrl && (
-              <div className="mt-2 flex items-center gap-2 text-xs text-neutral-400">
-                <span>Search-based video —</span>
-                <a
-                  href={selectedVideo.youtubeSearchUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-rose-400 hover:text-rose-300 font-medium underline underline-offset-2 transition"
-                >
-                  Open full results on YouTube
-                  <ArrowTopRightOnSquareIcon className="w-3 h-3" />
-                </a>
-              </div>
-            )}
-
-            {/* Hero Callout Banner */}
-            <div className="mt-5 p-3.5 bg-rose-500/10 border border-rose-500/20 rounded-2xl flex items-center gap-3 text-xs text-neutral-300">
-              <div className="p-2 bg-rose-600 text-white rounded-xl flex-shrink-0">
-                <VideoIcon className="w-4 h-4" />
-              </div>
-              <p className="leading-relaxed">
-                প্রতিটি subtopic-এর জন্য curated video — নিচের যেকোনো video-তে click করলে এই page-এই play হবে — YouTube-এ যেতে হবে না।
-              </p>
-            </div>
-          </div>
-
-          {/* Subtopic Sections */}
-          <div className="space-y-10">
-            {currentModuleData.map((subTopic) => (
-              <div key={subTopic.id} id={`subtopic-${subTopic.id}`} className="space-y-4 scroll-mt-6">
-                
-                {/* Yellow Accent Subtopic Header */}
-                <div className="border-l-4 border-amber-400 pl-3 py-0.5">
-                  <h3 className="text-base sm:text-lg font-bold text-white">
-                    <span className="text-amber-400 mr-2">{subTopic.id}</span>
-                    {subTopic.title}
-                  </h3>
-                </div>
-
-                {/* Subtopic Video List */}
-                <div className="grid grid-cols-1 gap-3.5">
-                  {subTopic.videos.map((video) => {
-                    const isSelected = selectedVideo.id === video.id;
-                    return (
-                      <div
-                        key={video.id}
-                        onClick={() => handleVideoSelect(video, subTopic.id)}
-                        className={`group flex flex-col sm:flex-row gap-4 bg-neutral-800/60 border rounded-2xl p-3.5 transition cursor-pointer ${
-                          isSelected
-                            ? 'border-rose-500 ring-2 ring-rose-500/20 shadow-lg bg-rose-500/5'
-                            : 'border-neutral-700/60 hover:border-neutral-600 hover:bg-neutral-800'
-                        }`}
-                      >
-                        {/* Left Thumbnail */}
-                        <div className="w-full sm:w-44 h-28 relative rounded-xl overflow-hidden bg-black flex-shrink-0">
-                          <img
-                            src={video.thumbnailUrl || `https://img.youtube.com/vi/${video.youtubeId}/hqdefault.jpg`}
-                            alt={video.title}
-                            onError={(e) => {
-                              const target = e.currentTarget;
-                              if (!target.dataset.fallbackStep) {
-                                target.dataset.fallbackStep = 'mq';
-                                target.src = `https://img.youtube.com/vi/${video.youtubeId}/mqdefault.jpg`;
-                              } else if (target.dataset.fallbackStep === 'mq') {
-                                target.dataset.fallbackStep = 'def';
-                                target.src = `https://img.youtube.com/vi/${video.youtubeId}/default.jpg`;
-                              }
-                            }}
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300 opacity-90 group-hover:opacity-100"
-                          />
-                          <div className="absolute inset-0 bg-black/30 group-hover:bg-black/10 transition flex items-center justify-center">
-                            <div className={`p-2 rounded-full transition transform group-hover:scale-110 ${
-                              isSelected ? 'bg-rose-600 text-white' : 'bg-rose-600/90 text-white'
-                            }`}>
-                              <PlayIcon className="w-4 h-4 fill-current ml-0.5" />
-                            </div>
-                          </div>
-                          
-                          {/* Duration Badge */}
-                          <div className="absolute bottom-1.5 right-1.5 bg-black/80 text-neutral-200 text-[10px] font-medium px-1.5 py-0.5 rounded-md backdrop-blur-sm">
-                            {video.duration}
-                          </div>
-
-                          {/* Playing Status Pill */}
-                          {isSelected && (
-                            <div className="absolute top-1.5 left-1.5 bg-rose-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm">
-                              <span className="w-1.5 h-1.5 bg-white rounded-full animate-ping" />
-                              Now playing
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Right Details */}
-                        <div className="flex-1 flex flex-col justify-between min-w-0">
-                          <div>
-                            <h4 className={`text-sm font-semibold leading-snug line-clamp-2 transition ${
-                              isSelected ? 'text-rose-400' : 'text-neutral-100 group-hover:text-rose-400'
-                            }`}>
-                              {video.title}
-                            </h4>
-                            <div className="flex items-center gap-2 mt-1">
-                              <span className="text-xs text-neutral-400">{video.channel}</span>
-                              <span className="text-neutral-600">•</span>
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20">
-                                ⚡ +{video.xp} XP
-                              </span>
-                            </div>
-                          </div>
-
-                          <p className="text-xs text-neutral-400 leading-relaxed mt-2 line-clamp-2">
-                            {video.description}
-                          </p>
-
-                          <div className="mt-2.5 pt-2 border-t border-neutral-700/50 flex items-center justify-between">
-                            <a
-                              href={`https://www.youtube.com/watch?v=${video.youtubeId}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 text-[11px] text-rose-400 hover:text-rose-300 font-medium transition"
-                            >
-                              <span>↗ Watch on YouTube</span>
-                            </a>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleLearnWithAI(video);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-colors cursor-pointer"
-                            >
-                              <span>🤖 Learn with AI</span>
-                            </button>
-                          </div>
+            <div className="space-y-7">
+              {/* Featured Video Player (hidden during filtered search/saved view unless cleared) */}
+              {!normalizedQuery && categoryFilter !== 'saved' && (
+                <EngagementGlassCard className="rounded-[22px] p-4 sm:p-6 overflow-hidden">
+                  <div className="relative aspect-video w-full rounded-[14px] overflow-hidden bg-black border border-white/[0.08]">
+                    {embedFailed ? (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090A0E] gap-4">
+                        <img
+                          src={selectedVideo.thumbnailUrl || `https://img.youtube.com/vi/${selectedVideo.youtubeId}/hqdefault.jpg`}
+                          alt={selectedVideo.title}
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (!target.dataset.fallbackStep) {
+                              target.dataset.fallbackStep = 'mq';
+                              target.src = `https://img.youtube.com/vi/${selectedVideo.youtubeId}/mqdefault.jpg`;
+                            } else if (target.dataset.fallbackStep === 'mq') {
+                              target.dataset.fallbackStep = 'def';
+                              target.src = `https://img.youtube.com/vi/${selectedVideo.youtubeId}/default.jpg`;
+                            }
+                          }}
+                          className="w-full h-full object-cover absolute inset-0 opacity-30"
+                        />
+                        <div className="relative z-10 flex flex-col items-center gap-3">
+                          <p className="text-sm text-zinc-300 font-medium">Video unavailable for embed</p>
+                          <a
+                            href={`https://www.youtube.com/watch?v=${selectedVideo.youtubeId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-[14px] bg-[#FAFAFA] text-[#090A0E] text-sm font-semibold hover:bg-zinc-200 transition"
+                          >
+                            <Play className="w-4 h-4 fill-current" strokeWidth={1.75} />
+                            Watch on YouTube
+                          </a>
                         </div>
                       </div>
-                    );
-                  })}
+                    ) : (
+                      <iframe
+                        src={selectedVideo.embedUrlQuery ? selectedVideo.embedUrlQuery : `https://www.youtube-nocookie.com/embed/${selectedVideo.youtubeId}?rel=0`}
+                        title={selectedVideo.title}
+                        className="w-full h-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                        onLoad={() => setEmbedFailed(false)}
+                        onError={() => setEmbedFailed(true)}
+                      />
+                    )}
+                  </div>
+
+                  {/* Dynamic Stream Fallback Alert Bar */}
+                  <div className="eg-glass-well mt-3.5 px-4 py-2.5 rounded-[14px] flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2 text-zinc-300">
+                      <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                      <span className="text-zinc-400">If external embed playback is restricted by YouTube:</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewModalVideo(selectedVideo)}
+                        className="px-3 py-1.5 text-xs font-medium rounded-[10px] bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.10] text-zinc-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        Theater Modal
+                      </button>
+                      <a
+                        href={`https://www.youtube.com/watch?v=${selectedVideo.youtubeId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-1.5 text-xs font-medium rounded-[10px] bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.10] text-zinc-100 transition-colors inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
+                        Watch Direct Stream
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* Video Details Bar */}
+                  <div className="mt-4 space-y-2.5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <h2 className="text-base sm:text-lg font-semibold text-zinc-100 leading-snug flex-1 min-w-[200px]">
+                        {selectedVideo.title}
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 bg-[#F59E0B]/12 text-[#F59E0B] font-semibold text-xs px-2.5 py-1 rounded-full border border-[#F59E0B]/25 tabular-nums">
+                          <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          +{selectedVideo.xp} XP
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleLearnWithAI(selectedVideo)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[12px] bg-[#FAFAFA] hover:bg-zinc-200 text-[#090A0E] font-semibold text-xs shadow-sm transition-colors cursor-pointer"
+                        >
+                          <Bot className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          <span>Learn with AI</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs text-zinc-400 tabular-nums">
+                      <span className="font-medium text-zinc-300">{selectedVideo.channel}</span>
+                      <span>•</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.75} />
+                        {selectedVideo.duration}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* YouTube Search Fallback Link */}
+                  {selectedVideo.youtubeSearchUrl && (
+                    <div className="mt-2.5 flex items-center gap-2 text-xs text-zinc-400">
+                      <span>Search-based video —</span>
+                      <a
+                        href={selectedVideo.youtubeSearchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#F59E0B] hover:text-amber-300 font-medium underline underline-offset-2 transition"
+                      >
+                        Open full results on YouTube
+                        <ExternalLink className="w-3 h-3" strokeWidth={1.75} />
+                      </a>
+                    </div>
+                  )}
+
+                  {/* Recessed Info Callout */}
+                  <div className="eg-glass-well mt-4 p-3.5 rounded-[14px] flex items-center gap-3 text-xs text-zinc-300">
+                    <EngagementSquircle tone="amber" size="sm">
+                      <Video className="w-4 h-4" strokeWidth={1.75} />
+                    </EngagementSquircle>
+                    <p className="leading-relaxed text-zinc-300">
+                      প্রতিটি subtopic-এর জন্য curated video — নিচের যেকোনো video-তে click করলে এই page-এই play হবে — YouTube-এ যেতে হবে না।
+                    </p>
+                  </div>
+                </EngagementGlassCard>
+              )}
+
+              {/* Subtopic Resource Sections */}
+              {displayedSubTopics.length === 0 ? (
+                <EngagementGlassCard className="rounded-[22px] p-10 text-center space-y-3">
+                  <EngagementSquircle tone="neutral" size="lg" className="mx-auto">
+                    <Search className="w-5 h-5 text-zinc-400" strokeWidth={1.75} />
+                  </EngagementSquircle>
+                  <p className="text-sm font-semibold text-zinc-100">
+                    {categoryFilter === 'saved' ? 'No saved videos yet' : 'No matching videos found'}
+                  </p>
+                  <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                    {categoryFilter === 'saved'
+                      ? 'Tap the bookmark icon on any resource card to save it for quick review.'
+                      : 'Try another search keyword or clear your filter to browse all 11 modules.'}
+                  </p>
+                </EngagementGlassCard>
+              ) : (
+                <div className="space-y-8">
+                  {displayedSubTopics.map(({ subTopic, videos }) => (
+                    <div key={subTopic.id} id={`subtopic-${subTopic.id}`} className="space-y-3.5 scroll-mt-6">
+                      {/* Subtopic Header */}
+                      <div className="flex items-center gap-2.5 pl-1">
+                        <span className="w-1.5 h-5 rounded-full bg-[#F59E0B]" />
+                        <h3 className="text-sm sm:text-base font-semibold text-zinc-100">
+                          <span className="text-[#F59E0B] mr-2 tabular-nums">{subTopic.id}</span>
+                          {subTopic.title}
+                        </h3>
+                      </div>
+
+                      {/* Concentric Resource Cards with 35ms Stagger */}
+                      <div className="grid grid-cols-1 gap-3.5">
+                        {videos.map((video, vIdx) => {
+                          const isSelected = selectedVideo.id === video.id;
+                          const isBookmarked = bookmarkedIds.includes(video.id);
+                          const isPopping = bookmarkPopId === video.id;
+                          return (
+                            <EngagementGlassCard
+                              key={video.id}
+                              staggerIndex={vIdx}
+                              interactive
+                              onClick={() => handleVideoSelect(video, subTopic.id)}
+                              className={`group rounded-[22px] p-3.5 flex flex-col sm:flex-row gap-4 ${
+                                isSelected
+                                  ? 'border-[#F59E0B]/45 bg-[#F59E0B]/[0.05] shadow-[inset_0_1px_0_rgba(245,158,11,0.25),0_14px_36px_-18px_rgba(245,158,11,0.22)]'
+                                  : ''
+                              }`}
+                            >
+                              {/* Concentric Inner Thumbnail */}
+                              <div className="w-full sm:w-44 h-28 relative rounded-[14px] overflow-hidden bg-black flex-shrink-0 border border-white/[0.08]">
+                                <img
+                                  src={video.thumbnailUrl || `https://img.youtube.com/vi/${video.youtubeId}/hqdefault.jpg`}
+                                  alt={video.title}
+                                  onError={(e) => {
+                                    const target = e.currentTarget;
+                                    if (!target.dataset.fallbackStep) {
+                                      target.dataset.fallbackStep = 'mq';
+                                      target.src = `https://img.youtube.com/vi/${video.youtubeId}/mqdefault.jpg`;
+                                    } else if (target.dataset.fallbackStep === 'mq') {
+                                      target.dataset.fallbackStep = 'def';
+                                      target.src = `https://img.youtube.com/vi/${video.youtubeId}/default.jpg`;
+                                    }
+                                  }}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 opacity-90 group-hover:opacity-100"
+                                />
+                                <div className="absolute inset-0 bg-black/30 group-hover:bg-black/15 transition-colors flex items-center justify-center">
+                                  <div
+                                    className={`w-9 h-9 rounded-full flex items-center justify-center backdrop-blur-md transition-transform group-hover:scale-110 ${
+                                      isSelected
+                                        ? 'bg-[#F59E0B] text-[#090A0E]'
+                                        : 'bg-black/65 text-white border border-white/20'
+                                    }`}
+                                  >
+                                    <Play className="w-4 h-4 fill-current ml-0.5" strokeWidth={1.75} />
+                                  </div>
+                                </div>
+
+                                {/* Duration Badge */}
+                                <div className="absolute bottom-1.5 right-1.5 bg-black/75 text-zinc-200 text-[10px] font-medium px-2 py-0.5 rounded-[8px] border border-white/10 tabular-nums">
+                                  {video.duration}
+                                </div>
+
+                                {/* Playing Status Pill */}
+                                {isSelected && (
+                                  <div className="absolute top-1.5 left-1.5 bg-[#F59E0B] text-[#090A0E] text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow-sm">
+                                    <span className="w-1.5 h-1.5 bg-[#090A0E] rounded-full animate-pulse" />
+                                    Playing
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Right Details */}
+                              <div className="flex-1 flex flex-col justify-between min-w-0">
+                                <div>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <h4
+                                      className={`text-sm font-semibold leading-snug line-clamp-2 transition-colors ${
+                                        isSelected ? 'text-[#F59E0B]' : 'text-zinc-100 group-hover:text-white'
+                                      }`}
+                                    >
+                                      {video.title}
+                                    </h4>
+                                    <motion.button
+                                      type="button"
+                                      onClick={(e) => toggleBookmark(video.id, e)}
+                                      whileTap={{ scale: 0.84 }}
+                                      animate={isPopping ? { scale: [1, 1.32, 0.94, 1] } : { scale: 1 }}
+                                      transition={ENGAGEMENT_SPRING}
+                                      aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark video'}
+                                      className={`p-1.5 rounded-[10px] border transition-colors shrink-0 cursor-pointer ${
+                                        isBookmarked
+                                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#F59E0B]'
+                                          : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.09]'
+                                      }`}
+                                    >
+                                      <Bookmark
+                                        className="w-3.5 h-3.5"
+                                        strokeWidth={1.75}
+                                        fill={isBookmarked ? 'currentColor' : 'none'}
+                                      />
+                                    </motion.button>
+                                  </div>
+                                  <div className="flex items-center gap-2 mt-1.5">
+                                    <span className="text-xs text-zinc-400 truncate">{video.channel}</span>
+                                    <span className="text-zinc-600">•</span>
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F59E0B] bg-[#F59E0B]/10 px-2 py-0.5 rounded-full border border-[#F59E0B]/20 tabular-nums">
+                                      +{video.xp} XP
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <p className="text-xs text-zinc-400 leading-relaxed mt-2 line-clamp-2">
+                                  {video.description}
+                                </p>
+
+                                <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPreviewModalVideo(video);
+                                      }}
+                                      className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white font-medium transition-colors cursor-pointer"
+                                    >
+                                      <Maximize2 className="w-3 h-3" strokeWidth={1.75} />
+                                      Preview
+                                    </button>
+                                    <a
+                                      href={`https://www.youtube.com/watch?v=${video.youtubeId}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-[#F59E0B] font-medium transition-colors"
+                                    >
+                                      <ExternalLink className="w-3 h-3" strokeWidth={1.75} />
+                                      YouTube
+                                    </a>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleLearnWithAI(video);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] bg-[#FAFAFA] hover:bg-zinc-200 text-[#090A0E] font-semibold text-xs transition-colors cursor-pointer"
+                                  >
+                                    <Bot className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                    <span>Learn with AI</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </EngagementGlassCard>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
-            ))}
-          </div>
+              )}
 
-          {/* Bottom Module Navigation Bar */}
-          <div className="flex items-center justify-between pb-4">
-            <button
-              onClick={() => handleModuleSwitch(activeModule === 0 ? 0 : activeModule === 1 ? 0 : activeModule === 2 ? 1 : activeModule === 3 ? 2 : activeModule === 4 ? 3 : activeModule === 5 ? 4 : activeModule === 6 ? 5 : activeModule === 7 ? 6 : activeModule === 8 ? 7 : activeModule === 9 ? 8 : 9)}
-              disabled={activeModule === 0}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeModule === 0
-                  ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                  : 'text-neutral-300 hover:text-white hover:bg-neutral-800 border border-neutral-700/60 hover:border-neutral-600'
-              }`}
-            >
-              <ChevronRightIcon className="w-4 h-4 rotate-180" />
-              {activeModule === 0 ? '' : activeModule === 1 ? 'PREVIOUS: IELTS পরিচিতি' : activeModule === 2 ? 'PREVIOUS: Listening Module' : activeModule === 3 ? 'PREVIOUS: Reading Module' : activeModule === 4 ? 'PREVIOUS: Writing Module' : activeModule === 5 ? 'PREVIOUS: Speaking Module' : activeModule === 6 ? 'PREVIOUS: Grammar Foundations' : activeModule === 7 ? 'PREVIOUS: Vocabulary Building' : activeModule === 8 ? 'PREVIOUS: Pronunciation Training' : activeModule === 9 ? 'PREVIOUS: Test-Taking Strategy' : 'PREVIOUS: Mock Tests & Practice Library'}
-            </button>
-            <button
-              onClick={() => handleModuleSwitch(activeModule === 0 ? 1 : activeModule === 1 ? 2 : activeModule === 2 ? 3 : activeModule === 3 ? 4 : activeModule === 4 ? 5 : activeModule === 5 ? 6 : activeModule === 6 ? 7 : activeModule === 7 ? 8 : activeModule === 8 ? 9 : activeModule === 9 ? 10 : 10)}
-              disabled={activeModule === 10}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold transition ${
-                activeModule === 10
-                  ? 'text-neutral-600 cursor-not-allowed opacity-40'
-                  : 'text-neutral-300 hover:text-white hover:bg-neutral-800 border border-neutral-700/60 hover:border-neutral-600'
-              }`}
-            >
-              {activeModule === 0 ? 'NEXT: Listening Module' : activeModule === 1 ? 'NEXT: Reading Module' : activeModule === 2 ? 'NEXT: Writing Module' : activeModule === 3 ? 'NEXT: Speaking Module' : activeModule === 4 ? 'NEXT: Grammar Foundations' : activeModule === 5 ? 'NEXT: Vocabulary Building' : activeModule === 6 ? 'NEXT: Pronunciation Training' : activeModule === 7 ? 'NEXT: Test-Taking Strategy' : activeModule === 8 ? 'NEXT: Mock Tests & Practice Library' : activeModule === 9 ? 'NEXT: Result, EOR & Retake' : 'COURSE COMPLETED 🎉'}
-              <ChevronRightIcon className="w-4 h-4" />
-            </button>
-          </div>
-
+              {/* Bottom Module Navigation Bar */}
+              {!normalizedQuery && categoryFilter !== 'saved' && (
+                <div className="flex items-center justify-between gap-3 pt-2 pb-4">
+                  <button
+                    type="button"
+                    onClick={() => handleModuleSwitch(prevModuleId)}
+                    disabled={activeModule === 0}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-[14px] text-xs sm:text-sm font-medium transition-colors ${
+                      activeModule === 0
+                        ? 'text-zinc-600 cursor-not-allowed opacity-40'
+                        : 'eg-glass-card text-zinc-200 hover:text-white cursor-pointer'
+                    }`}
+                  >
+                    <ChevronLeft className="w-4 h-4" strokeWidth={1.75} />
+                    <span>
+                      {activeModule === 0 ? 'Start' : `Previous: ${prevModuleMeta?.label.replace(/^\d+\s*/, '')}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleModuleSwitch(nextModuleId)}
+                    disabled={activeModule === 10}
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-[14px] text-xs sm:text-sm font-semibold transition-colors ${
+                      activeModule === 10
+                        ? 'eg-glass-card text-zinc-400 cursor-not-allowed opacity-60'
+                        : 'bg-[#FAFAFA] hover:bg-zinc-200 text-[#090A0E] cursor-pointer'
+                    }`}
+                  >
+                    <span>
+                      {activeModule === 10 ? 'Course Completed' : `Next: ${nextModuleMeta?.label.replace(/^\d+\s*/, '')}`}
+                    </span>
+                    <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* RIGHT SIDEBAR: COURSE MODULES DRAWER */}
-        <div className="w-full lg:w-80 flex-shrink-0 overflow-y-auto pl-2 border-l border-neutral-800 sticky top-4">
-          <div className="bg-neutral-800/90 border border-neutral-700/80 rounded-3xl p-5 shadow-xl space-y-5">
-            
-            {/* Header */}
-            <div>
-              <div className="flex items-center gap-2 text-xs font-bold text-neutral-400 tracking-wider uppercase">
-                <BookOpenIcon className="w-4 h-4 text-neutral-400" />
-                <span>Course Modules</span>
+        <div className="w-full lg:w-80 flex-shrink-0 overflow-y-auto eg-scroll pl-0 lg:pl-1">
+          <EngagementGlassCard className="rounded-[22px] p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 text-[11px] font-bold text-zinc-400 tracking-wider uppercase">
+                  <BookOpen className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
+                  <span>Course Modules</span>
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">11টি module — সব বিনামূল্যে</p>
               </div>
-              <p className="text-xs text-neutral-400 mt-0.5">11টি module — সব বিনামূল্যে</p>
+              <span className="eg-glass-well px-2.5 py-1 rounded-full text-[10px] font-semibold text-zinc-300 tabular-nums">
+                {filteredSidebarModules.length}/11
+              </span>
             </div>
 
-            {/* Active Module 00 */}
-            <div
-              onClick={() => handleModuleSwitch(0)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 0
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 0 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">00 🌸 IELTS পরিচিতি</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">শুরু থেকে — IELTS কী, কেন এবং কীভাবে</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৫৫ মিনিট</span>
-              </div>
+            <div className="space-y-2.5">
+              {filteredSidebarModules.map((mod) => {
+                const isActiveMod = activeModule === mod.id;
+                return (
+                  <div
+                    key={mod.id}
+                    onClick={() => handleModuleSwitch(mod.id)}
+                    className={`rounded-[16px] p-3.5 space-y-2.5 transition-all cursor-pointer border ${
+                      isActiveMod
+                        ? 'bg-[#F59E0B]/[0.08] border-[#F59E0B]/35 shadow-[inset_0_1px_0_rgba(245,158,11,0.2)]'
+                        : 'eg-glass-well hover:border-white/[0.14]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <EngagementSquircle
+                          tone={isActiveMod ? 'amber' : 'neutral'}
+                          size="sm"
+                        >
+                          {renderModuleGlyph(mod.id, 'w-3.5 h-3.5')}
+                        </EngagementSquircle>
+                        <div className="min-w-0">
+                          {isActiveMod && (
+                            <span className="inline-block text-[9px] font-bold uppercase tracking-wider text-[#F59E0B] mb-0.5">
+                              Active Module
+                            </span>
+                          )}
+                          <h3 className="text-xs font-semibold text-zinc-100 leading-snug">
+                            {mod.label}
+                          </h3>
+                          <p className="text-[11px] text-zinc-400 mt-0.5 line-clamp-2">{mod.subtitle}</p>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-medium text-zinc-400 whitespace-nowrap tabular-nums">
+                        {mod.duration}
+                      </span>
+                    </div>
 
-              {/* Subtopic Links */}
-              {activeModule === 0 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {MODULE_00_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                    {/* Subtopic Links */}
+                    {isActiveMod && (
+                      <div className="space-y-1 pt-2 border-t border-white/[0.07]">
+                        {mod.data.map((st) => {
+                          const isActiveSt = activeSubTopicId === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSubTopicClick(st.id);
+                              }}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-[10px] text-xs transition-colors flex items-center justify-between cursor-pointer ${
+                                isActiveSt
+                                  ? 'bg-[#FAFAFA] text-[#090A0E] font-semibold'
+                                  : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white'
+                              }`}
+                            >
+                              <span className="truncate mr-2">
+                                <strong className="mr-1 tabular-nums">{st.id}</strong> {st.title}
+                              </span>
+                              {isActiveSt && <ChevronRight className="w-3.5 h-3.5 flex-shrink-0" strokeWidth={1.75} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-
-            {/* Module 01 — Listening Module */}
-            <div
-              onClick={() => handleModuleSwitch(1)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 1
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 1 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">01 🎧 Listening Module</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">৮টি section, ৪০টি প্রশ্ন, ৩০ মিনিট</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~১ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 1 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {MODULE_01_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 02 — Reading Module */}
-            <div
-              onClick={() => handleModuleSwitch(2)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 2
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 2 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">02 📖 Reading Module</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">৩টি passage, ৪০টি প্রশ্ন, ৬০ মিনিট</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~১.৫ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 2 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {READING_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 03 — Writing Module */}
-            <div
-              onClick={() => handleModuleSwitch(3)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 3
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 3 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">03 📝 Writing Module</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Task 1 & Task 2, 60 মিনিট</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৯ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 3 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {WRITING_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 04 — Speaking Module */}
-            <div
-              onClick={() => handleModuleSwitch(4)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 4
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 4 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">04 🎙 Speaking Module</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">3 parts, 11–14 min</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৮ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 4 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {SPEAKING_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 05 — Grammar Foundations */}
-            <div
-              onClick={() => handleModuleSwitch(5)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 5
-                  ? 'border border-emerald-500/30 bg-emerald-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 5 && (
-                    <span className="inline-block text-[10px] font-bold text-emerald-400 bg-emerald-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">05 📐 Grammar Foundations</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Tenses, Conditionals, Passive Voice & more</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৮ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 5 && (
-                <div className="space-y-1 pt-2 border-t border-emerald-500/20">
-                  {GRAMMAR_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-emerald-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 06 — Vocabulary Building */}
-            <div
-              onClick={() => handleModuleSwitch(6)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 6
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 6 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">06 🔤 Vocabulary Building</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Lexical Resource বাড়ানোর উপায়</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৬ ঘণ্টা</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 6 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {VOCABULARY_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 07 — Pronunciation Training */}
-            <div
-              onClick={() => handleModuleSwitch(7)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 7
-                  ? 'border border-rose-500/30 bg-rose-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 7 && (
-                    <span className="inline-block text-[10px] font-bold text-rose-400 bg-rose-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">07 🗣️ Pronunciation Training</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Speaking band বাড়ানোর key</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৪০ মিনিট</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 7 && (
-                <div className="space-y-1 pt-2 border-t border-rose-500/20">
-                  {PRONUNCIATION_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-rose-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 08 — Test-Taking Strategy */}
-            <div
-              onClick={() => handleModuleSwitch(8)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 8
-                  ? 'border border-amber-500/30 bg-amber-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 8 && (
-                    <span className="inline-block text-[10px] font-bold text-amber-400 bg-amber-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">08 🎯 Test-Taking Strategy</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Exam day-এর সেরা প্রস্তুতি strategy</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৪৫ মিনিট</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 8 && (
-                <div className="space-y-1 pt-2 border-t border-amber-500/20">
-                  {TEST_TAKING_STRATEGY_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-amber-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 09 — Mock Tests & Practice Library */}
-            <div
-              onClick={() => handleModuleSwitch(9)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 9
-                  ? 'border border-cyan-500/30 bg-cyan-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 9 && (
-                    <span className="inline-block text-[10px] font-bold text-cyan-400 bg-cyan-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">09 🧪 Mock Tests & Practice Library</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Cambridge-ভিত্তিক Listening, Reading, Writing & Speaking mock tests — real exam conditions-এ প্র্যাকটিস</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৯০+ মিনিট</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 9 && (
-                <div className="space-y-1 pt-2 border-t border-cyan-500/20">
-                  {MOCKTEST_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-cyan-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Module 10 — Result, EOR & Retake */}
-            <div
-              onClick={() => handleModuleSwitch(10)}
-              className={`rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                activeModule === 10
-                  ? 'border border-emerald-500/30 bg-emerald-500/10'
-                  : 'border border-neutral-700/60 bg-neutral-900/40 hover:border-neutral-600 hover:bg-neutral-800/60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  {activeModule === 10 && (
-                    <span className="inline-block text-[10px] font-bold text-emerald-400 bg-emerald-500/20 px-2 py-0.5 rounded-md mb-1">
-                      Active Module
-                    </span>
-                  )}
-                  <h3 className="text-sm font-bold text-white">10 📋 Result, EOR & Retake</h3>
-                  <p className="text-xs text-neutral-400 mt-0.5">Test-এর পরে যা যা — Result, EOR এবং Retake</p>
-                </div>
-                <span className="text-[11px] font-semibold text-neutral-400 whitespace-nowrap">~৪০ মিনিট</span>
-              </div>
-
-              {/* Subtopic Links */}
-              {activeModule === 10 && (
-                <div className="space-y-1 pt-2 border-t border-emerald-500/20">
-                  {POST_TEST_MODULE_DATA.map((st) => {
-                    const isActive = activeSubTopicId === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        onClick={(e) => { e.stopPropagation(); handleSubTopicClick(st.id); }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition flex items-center justify-between ${
-                          isActive
-                            ? 'bg-emerald-600 text-white font-semibold shadow-sm'
-                            : 'text-neutral-300 hover:bg-neutral-700/60 hover:text-white'
-                        }`}
-                      >
-                        <span className="truncate mr-2">
-                          <strong className="mr-1">{st.id}</strong> {st.title}
-                        </span>
-                        {isActive && <ChevronRightIcon className="w-3.5 h-3.5 flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-          </div>
+          </EngagementGlassCard>
         </div>
-
       </div>
+
+      {/* Frosted Liquid Glass Video Preview Modal (Esc to close) */}
+      <EngagementGlassModal
+        open={Boolean(previewModalVideo)}
+        onClose={() => setPreviewModalVideo(null)}
+        title={previewModalVideo?.title}
+        subtitle={previewModalVideo ? `${previewModalVideo.channel} · ${previewModalVideo.duration} · +${previewModalVideo.xp} XP` : undefined}
+        maxWidthClass="max-w-4xl"
+        headerRight={
+          previewModalVideo && (
+            <button
+              type="button"
+              onClick={() => {
+                handleLearnWithAI(previewModalVideo);
+                setPreviewModalVideo(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[11px] bg-[#FAFAFA] hover:bg-zinc-200 text-[#090A0E] text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Bot className="w-3.5 h-3.5" strokeWidth={1.75} />
+              Learn with AI
+            </button>
+          )
+        }
+      >
+        {previewModalVideo && (
+          <div className="space-y-4">
+            <div className="relative aspect-video w-full rounded-[16px] overflow-hidden bg-black border border-white/[0.1]">
+              <iframe
+                src={
+                  previewModalVideo.embedUrlQuery
+                    ? previewModalVideo.embedUrlQuery
+                    : `https://www.youtube-nocookie.com/embed/${previewModalVideo.youtubeId}?rel=0`
+                }
+                title={previewModalVideo.title}
+                className="w-full h-full border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+              {previewModalVideo.description}
+            </p>
+          </div>
+        )}
+      </EngagementGlassModal>
+
+      {/* Frosted Liquid Glass Notes Reader Modal (Esc to close) */}
+      <EngagementGlassModal
+        open={notesReaderOpen}
+        onClose={() => setNotesReaderOpen(false)}
+        title={currentModuleSummary ? `${currentModuleSummary.moduleNumber} — ${currentModuleSummary.title}` : `Module ${activeModule} Notes`}
+        subtitle="Focused Liquid Glass Reader · Press Esc to close"
+        maxWidthClass="max-w-4xl"
+      >
+        {NOTES_CONTENT[activeModule.toString()] || (
+          <p className="text-sm text-zinc-400">Notes for this module are coming soon.</p>
+        )}
+      </EngagementGlassModal>
     </div>
   );
 }

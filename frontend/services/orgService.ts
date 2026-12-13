@@ -1,5 +1,9 @@
 import { API_BASE_URL } from '../src/config/api';
 import { supabase } from '../supabaseClient';
+import {
+  getSuperAdminInspectSession,
+  ORG_SPACE_SELECTED_ORG_KEY,
+} from '../utils/superAdminInspect';
 
 export interface OrgSummary {
   id: string;
@@ -180,6 +184,7 @@ export interface OrgOverviewResponse {
   organization: OrgSummary;
   membership_role?: 'owner' | 'teacher' | string;
   is_superadmin_inspection?: boolean;
+  readonly_mode?: boolean;
   staff_workspaces?: StaffWorkspaceOption[];
   quotas?: OrgQuotas;
   batches: OrgBatch[];
@@ -269,12 +274,17 @@ export interface StudentVerifiedFeedbackItem {
   created_at?: string | null;
 }
 
-const ORG_SPACE_SELECTED_ORG_KEY = 'stephen_org_space_selected_org_id';
-
 export function getActiveStaffOrgId(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    const urlOrgId = new URLSearchParams(window.location.search).get('org_id')?.trim();
+    const params = new URLSearchParams(window.location.search);
+    const inspectOrgId = params.get('inspect_org')?.trim();
+    const fromSuperAdmin = params.get('from')?.trim() === 'superadmin';
+    if (fromSuperAdmin && inspectOrgId) {
+      sessionStorage.setItem(ORG_SPACE_SELECTED_ORG_KEY, inspectOrgId);
+      return inspectOrgId;
+    }
+    const urlOrgId = params.get('org_id')?.trim();
     if (urlOrgId) {
       sessionStorage.setItem(ORG_SPACE_SELECTED_ORG_KEY, urlOrgId);
       return urlOrgId;
@@ -317,15 +327,36 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   if (!token) {
     throw new OrgApiError(401, 'Authentication required. Please sign in.');
   }
-  const activeOrg = getActiveStaffOrgId();
+  const inspectSession = getSuperAdminInspectSession();
+  const activeOrg = inspectSession?.orgId || getActiveStaffOrgId();
   return {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
     ...(activeOrg ? { 'X-Org-Id': activeOrg } : {}),
+    ...(inspectSession
+      ? {
+          'X-Superadmin-Inspect': 'true',
+          'X-Inspect-Read-Only': inspectSession.readOnly ? 'true' : 'false',
+        }
+      : {}),
   };
 }
 
 async function orgRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || 'GET').toUpperCase();
+  const inspectSession = getSuperAdminInspectSession();
+  if (
+    inspectSession?.readOnly &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
+    path !== '/api/org/bootstrap'
+  ) {
+    throw new OrgApiError(
+      403,
+      "Read-Only Inspection Mode — toggle Admin Override in the top bar to edit this client's workspace.",
+      { code: 'INSPECT_READ_ONLY' }
+    );
+  }
+
   const headers = await getAuthHeaders();
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,

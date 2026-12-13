@@ -1,5 +1,27 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+    BookOpen,
+    Headphones,
+    PenTool,
+    Mic,
+    Search,
+    ChevronRight,
+    Clock,
+    History,
+    X,
+    Play,
+    ArrowLeft,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import {
+    STUDY_SPRING,
+    STUDY_TAB_SPRING,
+    StudyAmbientField,
+    StudyGlassCard,
+    StudySquircle,
+    type StudySquircleTone,
+} from './shared/StudyGlassPrimitives';
 import IELTSReadingExam from './enterprise/ielts/IELTSReadingExam';
 import IELTSListeningExam from './enterprise/ielts/IELTSListeningExam';
 import IELTSWritingExam from './enterprise/ielts/IELTSWritingExam';
@@ -520,6 +542,20 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
     const [submittedAttempt, setSubmittedAttempt] = useState<PartPracticeAttempt | null>(null);
     const [drillCatalog, setDrillCatalog] = useState<Record<string, ResolvedDrillTarget[]>>(() => buildLocalFallbackCatalog());
     const [isLoadingCatalog, setIsLoadingCatalog] = useState<boolean>(true);
+    const [pendingLaunch, setPendingLaunch] = useState<
+        | { kind: 'part'; partIndex: number; title: string; subtitle: string; skill: SkillType }
+        | { kind: 'drill'; drill: QuestionTypeDrill; targets: ResolvedDrillTarget[]; targetIndex: number }
+        | null
+    >(null);
+
+    useEffect(() => {
+        if (!pendingLaunch) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setPendingLaunch(null);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [pendingLaunch]);
 
     // Build merged Question-Type catalog from live Supabase tables + local Cambridge fallback
     useEffect(() => {
@@ -775,13 +811,50 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
     const handleDrillClick = (drill: QuestionTypeDrill) => {
         const targets = getResolvedTargetsForDrill(drill.id, drill.skill);
         if (targets.length === 0) return;
-        launchResolvedDrillTarget(drill, targets, 0);
+        setPendingLaunch({ kind: 'drill', drill, targets, targetIndex: 0 });
+    };
+
+    const requestPartLaunch = (partIndex: number, title: string) => {
+        const bookTitle = selectedBookData?.bookTitle ?? 'Practice';
+        const testLabel = selectedTest ? `Test ${selectedTest.testIndex + 1}` : '';
+        setPendingLaunch({
+            kind: 'part',
+            partIndex,
+            title: `${bookTitle} ${testLabel} — ${partLabel} ${partIndex + 1}`,
+            subtitle: title,
+            skill: selectedSkill,
+        });
+    };
+
+    const confirmPendingLaunch = () => {
+        if (!pendingLaunch) return;
+        const launch = pendingLaunch;
+        setPendingLaunch(null);
+        if (launch.kind === 'part') {
+            handlePartClick(launch.partIndex);
+        } else {
+            launchResolvedDrillTarget(launch.drill, launch.targets, launch.targetIndex);
+        }
+    };
+
+    const skillToneMap: Record<SkillType, StudySquircleTone> = {
+        reading: 'sky',
+        listening: 'emerald',
+        writing: 'amber',
+        speaking: 'slate',
+    };
+
+    const SkillIconMap: Record<SkillType, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+        reading: BookOpen,
+        listening: Headphones,
+        writing: PenTool,
+        speaking: Mic,
     };
 
     /* ─── Post-Submit Inline Canvas ─── */
     if (submittedAttempt) {
         return (
-            <div className="w-full min-h-screen bg-[#0D0F12]">
+            <div className="study-shell w-full min-h-screen">
                 {submittedAttempt.module === 'writing' && (
                     <WritingEvaluationCanvas
                         {...adaptWritingPartPractice(submittedAttempt, () => setSubmittedAttempt(null), false)}
@@ -841,23 +914,26 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
 
         return (
             <div className="h-[calc(100vh-32px)] bg-[#F2F2F2] flex flex-col overflow-hidden">
-                <div className="bg-[#141519] border-b border-zinc-800 px-6 py-3 flex items-center justify-between gap-4 shrink-0">
+                <div className="study-glass-floating px-6 py-3 flex items-center justify-between gap-4 shrink-0 border-x-0 border-t-0 rounded-none">
                     <button
+                        type="button"
                         onClick={handleExitExam}
-                        className="text-sm font-medium text-zinc-300 hover:text-white flex items-center gap-2 bg-zinc-800/60 px-3 py-1.5 rounded-lg border border-zinc-700/50 transition-all shrink-0"
+                        className="study-glass-well hover:border-white/20 text-xs sm:text-sm font-medium text-zinc-200 hover:text-white flex items-center gap-2 px-3.5 py-1.5 rounded-[12px] transition-colors shrink-0 cursor-pointer"
                     >
-                        ← Back to Part Practice
+                        <ArrowLeft className="w-4 h-4 text-amber-400" strokeWidth={1.75} />
+                        <span>Back to Part Practice</span>
                     </button>
                     <div className="flex items-center gap-3 min-w-0">
-                        <div className="text-sm font-semibold text-zinc-200 truncate">
+                        <div className="text-xs sm:text-sm font-semibold text-zinc-100 truncate">
                             {isPracticeItem
                                 ? activeExam.title
                                 : `${activeExam.skill.toUpperCase()} — ${activeExam.drillName} · ${activeExam.title} (Part ${practicePart})`}
                         </div>
                         {!isPracticeItem && matchedTargets.length > 1 && (
                             <button
+                                type="button"
                                 onClick={() => handleCycleDrill(1)}
-                                className="text-xs font-medium text-zinc-300 hover:text-white bg-zinc-800/80 hover:bg-zinc-700/80 px-2.5 py-1 rounded-lg border border-zinc-700/60 transition-all shrink-0"
+                                className="study-glass-well hover:border-white/20 text-xs font-medium text-amber-300 hover:text-amber-200 px-3 py-1 rounded-[10px] transition-colors shrink-0 tabular-nums cursor-pointer"
                                 title="Switch to another matching Cambridge drill for this question type"
                             >
                                 Drill {activeTargetIndex + 1}/{matchedTargets.length} · Next →
@@ -944,360 +1020,598 @@ const PartPracticeHub: React.FC<PartPracticeHubProps> = ({ userEmail }) => {
 
     /* ─── Main Hub View ─── */
     return (
-        <div className="min-h-screen h-auto overflow-y-auto bg-[#0B0C0E] p-6 pb-24">
-            <div className="max-w-6xl mx-auto flex flex-col">
+        <div className="study-shell min-h-screen h-auto overflow-y-auto p-4 sm:p-6 pb-24">
+            <StudyAmbientField />
+
+            <div className="relative z-10 max-w-6xl mx-auto flex flex-col">
                 {/* Header */}
-                <div className="flex items-start justify-between mb-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-6">
                     <div>
-                        <h1 className="text-xl font-bold text-white">Part Practice</h1>
-                        <p className="text-xs text-zinc-400 mt-1">Choose any section, book, and individual part</p>
+                        <h1 className="text-2xl font-extrabold text-white tracking-tight">Part Practice</h1>
+                        <p className="text-xs text-zinc-400 mt-1">
+                            Choose any section, book, and individual part
+                        </p>
                     </div>
                     {/* Header Controls: History Button & Mode Switcher */}
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 flex-wrap">
                         <button
+                            type="button"
                             onClick={() => setShowHistory(true)}
-                            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#141519] text-zinc-200 hover:text-white border border-zinc-800 hover:border-zinc-700 transition-all flex items-center gap-2 shadow-sm"
+                            className="study-glass-well hover:border-white/20 px-3.5 py-2 rounded-[14px] text-xs font-semibold text-zinc-200 hover:text-white transition-colors flex items-center gap-2 cursor-pointer"
                             title="View comprehensive part practice telemetry and attempt logs"
                         >
-                            <span>📜</span>
-                            Part Practice History
+                            <History className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+                            <span>Part Practice History</span>
                         </button>
+
                         {/* Mode Switcher */}
-                        <div className="bg-[#141519] border border-zinc-800 p-1 rounded-xl flex gap-1">
-                            <button
-                                onClick={() => setExamMode('academic')}
-                                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${examMode === 'academic' ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}`}
-                            >
-                                Academic
-                            </button>
-                            <button
-                                onClick={() => setExamMode('general')}
-                                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${examMode === 'general' ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}`}
-                            >
-                                General Training
-                            </button>
+                        <div className="study-glass-well p-1 rounded-full flex gap-1" role="tablist">
+                            {[
+                                { id: 'academic' as const, label: 'Academic' },
+                                { id: 'general' as const, label: 'General Training' },
+                            ].map((m) => {
+                                const active = examMode === m.id;
+                                return (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => setExamMode(m.id)}
+                                        className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer z-10 ${
+                                            active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                                        }`}
+                                    >
+                                        {active && (
+                                            <motion.span
+                                                layoutId="partPracticeModePill"
+                                                transition={STUDY_TAB_SPRING}
+                                                className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                                            />
+                                        )}
+                                        <span>{m.label}</span>
+                                    </button>
+                                );
+                            })}
                         </div>
                     </div>
                 </div>
 
                 {/* Sub-Tab Switcher */}
-                <div className="bg-[#141519] border border-zinc-800 p-1 rounded-xl inline-flex gap-1 mb-6">
-                    <button
-                        onClick={() => setActiveTab('parts')}
-                        className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-all ${activeTab === 'parts' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'}`}
-                    >
-                        Parts
-                    </button>
-                    <button
-                        onClick={() => setActiveTab('question_types')}
-                        className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-all ${activeTab === 'question_types' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'}`}
-                    >
-                        Question types
-                    </button>
+                <div className="study-glass-well p-1 rounded-full inline-flex gap-1 mb-6 w-fit" role="tablist">
+                    {[
+                        { id: 'parts' as const, label: 'Parts' },
+                        { id: 'question_types' as const, label: 'Question types' },
+                    ].map((tab) => {
+                        const active = activeTab === tab.id;
+                        return (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() => setActiveTab(tab.id)}
+                                className={`relative px-4 py-1.5 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer z-10 ${
+                                    active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                                }`}
+                            >
+                                {active && (
+                                    <motion.span
+                                        layoutId="partPracticeTabPill"
+                                        transition={STUDY_TAB_SPRING}
+                                        className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                                    />
+                                )}
+                                <span>{tab.label}</span>
+                            </button>
+                        );
+                    })}
                 </div>
 
-                {/* ═══ PARTS TAB ═══ */}
-                {activeTab === 'parts' && (
-                    <>
-                        {/* Skill Selection Cards */}
-                        <div className="grid grid-cols-4 gap-4 mb-4">
-                            {(Object.keys(SKILL_CONFIG) as SkillType[]).map(skill => {
-                                const cfg = SKILL_CONFIG[skill];
-                                const isActive = selectedSkill === skill;
-                                return (
-                                    <button
-                                        key={skill}
-                                        onClick={() => setSelectedSkill(skill)}
-                                        className={`rounded-2xl p-4 border transition-all text-left ${isActive ? `${cfg.borderActive} ${cfg.bgActive}` : 'border-zinc-800/80 bg-[#141519] hover:border-zinc-700'}`}
-                                    >
-                                        <div className={`${cfg.iconBg} ${cfg.iconColor} p-2.5 rounded-xl w-fit mb-3`}>
-                                            {skill === 'reading' && (
-                                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+                <AnimatePresence mode="wait">
+                    {/* ═══ PARTS TAB ═══ */}
+                    {activeTab === 'parts' && (
+                        <motion.div
+                            key="parts-tab"
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            transition={STUDY_SPRING}
+                        >
+                            {/* Recessed Glass Skill Capsule */}
+                            <div className="study-glass-well rounded-[24px] p-1.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-4">
+                                {(Object.keys(SKILL_CONFIG) as SkillType[]).map((skill) => {
+                                    const cfg = SKILL_CONFIG[skill];
+                                    const isActive = selectedSkill === skill;
+                                    const Icon = SkillIconMap[skill];
+                                    const tone = skillToneMap[skill];
+                                    return (
+                                        <button
+                                            key={skill}
+                                            type="button"
+                                            onClick={() => setSelectedSkill(skill)}
+                                            className={`relative rounded-[18px] p-4 text-left transition-colors cursor-pointer z-10 ${
+                                                isActive ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                                            }`}
+                                        >
+                                            {isActive && (
+                                                <motion.span
+                                                    layoutId="partPracticeSkillPill"
+                                                    transition={STUDY_TAB_SPRING}
+                                                    className="absolute inset-0 rounded-[18px] bg-[#1A1D26] border border-amber-500/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_8px_24px_-12px_rgba(0,0,0,0.75)] -z-10"
+                                                />
                                             )}
-                                            {skill === 'listening' && (
-                                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M9 10a1 1 0 011-1h1a1 1 0 011 1v4a1 1 0 01-1 1h-1a1 1 0 01-1-1v-4z" /></svg>
-                                            )}
-                                            {skill === 'writing' && (
-                                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                                            )}
-                                            {skill === 'speaking' && (
-                                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" /></svg>
-                                            )}
-                                        </div>
-                                        <h3 className="text-white font-semibold text-sm">{cfg.label}</h3>
-                                        <p className="text-zinc-500 text-xs mt-0.5">{cfg.subtitle}</p>
-                                    </button>
-                                );
-                            })}
-                        </div>
-
-                        {/* Skill Info Banner */}
-                        {(() => {
-                            const info = SKILL_INFO_BANNER[selectedSkill];
-                            return (
-                                <div className={`${info.bgColor} ${info.borderColor} border rounded-xl p-4 mb-6 flex items-center justify-between`}>
-                                    <p className={`${info.textColor} text-sm`}>{info.text}</p>
-                                    <span className={`${info.textColor} text-xs font-medium bg-white/5 px-2.5 py-1 rounded-full`}>{info.tag}</span>
-                                </div>
-                            );
-                        })()}
-
-                        {/* Split Panel */}
-                        <div className="flex flex-col md:flex-row gap-6">
-                            {/* Left Panel — Book Tree */}
-                            <div className="w-full md:w-[320px] shrink-0">
-                                {/* Search */}
-                                <div className="relative mb-4">
-                                    <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                                    <input
-                                        type="text"
-                                        placeholder="Search books..."
-                                        value={searchQuery}
-                                        onChange={(e) => setSearchQuery(e.target.value)}
-                                        className="w-full bg-[#141519] border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-600 transition-colors"
-                                    />
-                                </div>
-
-                                {/* Book List */}
-                                <div className="space-y-1 max-h-[640px] overflow-y-auto pr-1">
-                                    {filteredBooks.map(book => {
-                                        const isExpanded = expandedBookId === book.bookId;
-                                        const hasTestSelected = selectedTest?.bookId === book.bookId;
-                                        return (
-                                            <div key={book.bookId}>
-                                                <button
-                                                    onClick={() => handleBookClick(book.bookId)}
-                                                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all ${hasTestSelected ? 'bg-zinc-800/60 border border-zinc-700/50' : 'hover:bg-zinc-800/40 border border-transparent'}`}
-                                                >
-                                                    <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${isExpanded ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                                    <div className="flex-1 min-w-0">
-                                                        <p className="text-sm font-medium text-white truncate">{book.bookTitle}</p>
-                                                        <p className="text-[11px] text-zinc-500">{book.tests.length} tests</p>
-                                                    </div>
-                                                </button>
-                                                {isExpanded && (
-                                                    <div className="ml-6 pl-3 border-l border-zinc-800 space-y-0.5 py-1">
-                                                        {book.tests.map(test => {
-                                                            const isSelected = selectedTest?.bookId === book.bookId && selectedTest?.testIndex === test.testIndex;
-                                                            return (
-                                                                <button
-                                                                    key={test.testIndex}
-                                                                    onClick={() => handleTestSelect(book.bookId, test.testIndex)}
-                                                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-all text-xs ${isSelected ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white hover:bg-zinc-800/40'}`}
-                                                                >
-                                                                    <span>{test.label}</span>
-                                                                    <span className="text-zinc-600 text-[10px]">{partCount} {partLabel.toLowerCase()}s</span>
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                                            <StudySquircle tone={isActive ? 'amber' : tone} size="md" className="mb-3">
+                                                <Icon className="w-4 h-4" strokeWidth={1.75} />
+                                            </StudySquircle>
+                                            <h3 className="text-white font-semibold text-sm">{cfg.label}</h3>
+                                            <p className="text-zinc-400 text-xs mt-0.5 tabular-nums">{cfg.subtitle}</p>
+                                        </button>
+                                    );
+                                })}
                             </div>
 
-                            {/* Right Panel — Content */}
-                            <div className="flex-1 min-w-0">
-                                {!selectedTest ? (
-                                    /* Empty State */
-                                    <div className="border border-dashed border-zinc-800 rounded-2xl bg-[#0F1012] flex flex-col items-center justify-center p-12 text-center min-h-[440px]">
-                                        <div className={`${skillConfig.iconBg} ${skillConfig.iconColor} p-4 rounded-2xl mb-4`}>
-                                            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
+                            {/* Skill Info Banner */}
+                            {(() => {
+                                const info = SKILL_INFO_BANNER[selectedSkill];
+                                const ActiveIcon = SkillIconMap[selectedSkill];
+                                return (
+                                    <StudyGlassCard className="px-4 py-3.5 mb-6 flex items-center justify-between gap-4">
+                                        <div className="flex items-center gap-3">
+                                            <StudySquircle tone={skillToneMap[selectedSkill]} size="sm">
+                                                <ActiveIcon className="w-4 h-4" strokeWidth={1.75} />
+                                            </StudySquircle>
+                                            <p className="text-zinc-200 text-xs sm:text-sm">{info.text}</p>
                                         </div>
-                                        <h3 className="text-lg font-bold text-white mb-2">Select a Cambridge Book</h3>
-                                        <p className="text-sm text-zinc-500 max-w-sm mb-6">Browse the book tree on the left to find the exact part to practise.</p>
-                                        <div className="flex gap-2 flex-wrap justify-center">
-                                            {['Cambridge IELTS 7', 'Cambridge IELTS 8', 'Cambridge IELTS 9', 'Cambridge IELTS 10'].map(label => {
-                                                const num = parseInt(label.split(' ').pop() || '7');
-                                                const book = books.find(b => b.bookNumber === num);
-                                                if (!book) return null;
-                                                return (
-                                                    <button
-                                                        key={label}
-                                                        onClick={() => { handleBookClick(book.bookId); setSearchQuery(''); }}
-                                                        className="bg-zinc-800/60 hover:bg-zinc-700/60 text-zinc-300 text-xs px-3 py-1.5 rounded-full border border-zinc-700/50 transition-all"
-                                                    >
-                                                        {label}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-                                ) : (
-                                    /* Test Selected State */
-                                    <>
-                                        {/* Header Banner */}
-                                        <div className="bg-zinc-800/40 border border-zinc-700/50 rounded-xl p-4 flex items-center gap-4 mb-6">
-                                            <div className={`${skillConfig.iconBg} ${skillConfig.iconColor} p-2.5 rounded-xl`}>
-                                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                                            </div>
-                                            <div>
-                                                <h3 className="text-sm font-bold text-white uppercase tracking-wide">{selectedBookData?.bookTitle}</h3>
-                                                <p className="text-xs text-zinc-400 mt-0.5">Test {selectedTest.testIndex + 1} — {partLabel}</p>
-                                            </div>
-                                        </div>
+                                        <span className="study-glass-well text-amber-300 text-xs font-semibold px-3 py-1 rounded-full shrink-0 tabular-nums">
+                                            {info.tag}
+                                        </span>
+                                    </StudyGlassCard>
+                                );
+                            })()}
 
-                                        {/* Part Cards */}
-                                        <div className="space-y-3">
-                                            {Array.from({ length: partCount }, (_, i) => {
-                                                const titles = getPartTitles();
-                                                const title = titles[i] || `${partLabel} ${i + 1}`;
+                            {/* Split Panel */}
+                            <div className="flex flex-col md:flex-row gap-6">
+                                {/* Left Panel — Book Tree */}
+                                <div className="w-full md:w-[320px] shrink-0">
+                                    {/* Search */}
+                                    <div className="relative mb-4">
+                                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 pointer-events-none" strokeWidth={1.75} />
+                                        <input
+                                            type="text"
+                                            placeholder="Search books..."
+                                            value={searchQuery}
+                                            onChange={(e) => setSearchQuery(e.target.value)}
+                                            className="study-glass-well w-full rounded-[14px] pl-10 pr-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/50 transition-colors"
+                                        />
+                                    </div>
+
+                                    {/* Book List */}
+                                    <StudyGlassCard className="p-2.5">
+                                        <div className="space-y-1 max-h-[600px] overflow-y-auto study-scrollbar pr-1">
+                                            {filteredBooks.map((book) => {
+                                                const isExpanded = expandedBookId === book.bookId;
+                                                const hasTestSelected = selectedTest?.bookId === book.bookId;
                                                 return (
-                                                    <button
-                                                        key={i}
-                                                        onClick={() => handlePartClick(i)}
-                                                        className="w-full bg-[#141519] border border-zinc-800/80 hover:border-zinc-700 rounded-2xl p-5 flex items-center gap-4 transition-all text-left"
-                                                    >
-                                                        <div className={`${skillConfig.iconBg} ${skillConfig.iconColor} w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0`}>
-                                                            {i + 1}
-                                                        </div>
-                                                        <div className="flex-1 min-w-0">
-                                                            <h4 className="text-white font-semibold text-sm">{partLabel} {i + 1}</h4>
-                                                            <p className="text-zinc-500 text-xs mt-0.5 truncate">{title}</p>
-                                                        </div>
-                                                        <span className="text-zinc-600 text-xs shrink-0">⏱ {selectedSkill === 'reading' ? '20 min' : selectedSkill === 'listening' ? '10 min' : selectedSkill === 'writing' ? '30 min' : '~8 min'}</span>
-                                                        <svg className="w-4 h-4 text-zinc-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                                    </button>
+                                                    <div key={book.bookId}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleBookClick(book.bookId)}
+                                                            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[14px] text-left transition-colors cursor-pointer ${
+                                                                hasTestSelected
+                                                                    ? 'bg-amber-500/12 border border-amber-500/35'
+                                                                    : 'hover:bg-white/[0.04] border border-transparent'
+                                                            }`}
+                                                        >
+                                                            <ChevronRight
+                                                                className={`w-4 h-4 shrink-0 text-zinc-400 transition-transform ${
+                                                                    isExpanded ? 'rotate-90 text-amber-400' : ''
+                                                                }`}
+                                                                strokeWidth={1.75}
+                                                            />
+                                                            <div className="flex-1 min-w-0">
+                                                                <p className="text-sm font-medium text-white truncate">{book.bookTitle}</p>
+                                                                <p className="text-[11px] text-zinc-400 tabular-nums">{book.tests.length} tests</p>
+                                                            </div>
+                                                        </button>
+                                                        <AnimatePresence>
+                                                            {isExpanded && (
+                                                                <motion.div
+                                                                    initial={{ opacity: 0, height: 0 }}
+                                                                    animate={{ opacity: 1, height: 'auto' }}
+                                                                    exit={{ opacity: 0, height: 0 }}
+                                                                    transition={{ duration: 0.18 }}
+                                                                    className="ml-6 pl-3 border-l border-white/[0.08] space-y-0.5 py-1 overflow-hidden"
+                                                                >
+                                                                    {book.tests.map((test) => {
+                                                                        const isSelected = selectedTest?.bookId === book.bookId && selectedTest?.testIndex === test.testIndex;
+                                                                        return (
+                                                                            <button
+                                                                                key={test.testIndex}
+                                                                                type="button"
+                                                                                onClick={() => handleTestSelect(book.bookId, test.testIndex)}
+                                                                                className={`w-full flex items-center justify-between px-3 py-2 rounded-[10px] text-left transition-colors text-xs cursor-pointer ${
+                                                                                    isSelected
+                                                                                        ? 'bg-[#FAFAFA] text-[#090A0E] font-semibold'
+                                                                                        : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+                                                                                }`}
+                                                                            >
+                                                                                <span>{test.label}</span>
+                                                                                <span className={`text-[10px] tabular-nums ${isSelected ? 'text-zinc-700' : 'text-zinc-500'}`}>
+                                                                                    {partCount} {partLabel.toLowerCase()}s
+                                                                                </span>
+                                                                            </button>
+                                                                        );
+                                                                    })}
+                                                                </motion.div>
+                                                            )}
+                                                        </AnimatePresence>
+                                                    </div>
                                                 );
                                             })}
                                         </div>
-                                    </>
+                                    </StudyGlassCard>
+                                </div>
+
+                                {/* Right Panel — Content */}
+                                <div className="flex-1 min-w-0">
+                                    {!selectedTest ? (
+                                        <StudyGlassCard className="flex flex-col items-center justify-center p-12 text-center min-h-[440px]">
+                                            <StudySquircle tone={skillToneMap[selectedSkill]} size="lg" className="mb-4">
+                                                <BookOpen className="w-5 h-5" strokeWidth={1.75} />
+                                            </StudySquircle>
+                                            <h3 className="text-lg font-bold text-white mb-2">Select a Cambridge Book</h3>
+                                            <p className="text-sm text-zinc-400 max-w-sm mb-6">
+                                                Browse the book tree on the left to find the exact part to practise.
+                                            </p>
+                                            <div className="flex gap-2 flex-wrap justify-center">
+                                                {['Cambridge IELTS 7', 'Cambridge IELTS 8', 'Cambridge IELTS 9', 'Cambridge IELTS 10'].map((label) => {
+                                                    const num = parseInt(label.split(' ').pop() || '7');
+                                                    const book = books.find((b) => b.bookNumber === num);
+                                                    if (!book) return null;
+                                                    return (
+                                                        <button
+                                                            key={label}
+                                                            type="button"
+                                                            onClick={() => { handleBookClick(book.bookId); setSearchQuery(''); }}
+                                                            className="study-glass-well hover:border-amber-500/40 text-zinc-200 hover:text-amber-300 text-xs px-3.5 py-1.5 rounded-full transition-colors cursor-pointer"
+                                                        >
+                                                            {label}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </StudyGlassCard>
+                                    ) : (
+                                        <>
+                                            {/* Header Banner */}
+                                            <StudyGlassCard className="p-4 flex items-center gap-4 mb-5">
+                                                <StudySquircle tone="amber" size="md">
+                                                    <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+                                                </StudySquircle>
+                                                <div>
+                                                    <h3 className="text-sm font-bold text-white uppercase tracking-wide">
+                                                        {selectedBookData?.bookTitle}
+                                                    </h3>
+                                                    <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">
+                                                        Test {selectedTest.testIndex + 1} — {partLabel}
+                                                    </p>
+                                                </div>
+                                            </StudyGlassCard>
+
+                                            {/* Part Cards */}
+                                            <div className="space-y-3">
+                                                {Array.from({ length: partCount }, (_, i) => {
+                                                    const titles = getPartTitles();
+                                                    const title = titles[i] || `${partLabel} ${i + 1}`;
+                                                    const estTime =
+                                                        selectedSkill === 'reading'
+                                                            ? '20 min'
+                                                            : selectedSkill === 'listening'
+                                                                ? '10 min'
+                                                                : selectedSkill === 'writing'
+                                                                    ? '30 min'
+                                                                    : '~8 min';
+                                                    return (
+                                                        <StudyGlassCard
+                                                            key={i}
+                                                            interactive
+                                                            staggerIndex={i}
+                                                            onClick={() => requestPartLaunch(i, title)}
+                                                            className="p-5 flex items-center gap-4"
+                                                        >
+                                                            <StudySquircle tone={skillToneMap[selectedSkill]} size="md" className="font-bold tabular-nums">
+                                                                {i + 1}
+                                                            </StudySquircle>
+                                                            <div className="flex-1 min-w-0">
+                                                                <h4 className="text-white font-semibold text-sm">
+                                                                    {partLabel} {i + 1}
+                                                                </h4>
+                                                                <p className="text-zinc-400 text-xs mt-0.5 truncate">{title}</p>
+                                                            </div>
+                                                            <span className="text-zinc-400 text-xs shrink-0 inline-flex items-center gap-1 tabular-nums">
+                                                                <Clock className="w-3.5 h-3.5 text-zinc-500" strokeWidth={1.75} />
+                                                                {estTime}
+                                                            </span>
+                                                            <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.75} />
+                                                        </StudyGlassCard>
+                                                    );
+                                                })}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                        </motion.div>
+                    )}
+
+                    {/* ═══ QUESTION TYPES TAB ═══ */}
+                    {activeTab === 'question_types' && (
+                        <motion.div
+                            key="question-types-tab"
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            transition={STUDY_SPRING}
+                        >
+                            <div className="mb-6 flex items-center justify-between gap-4">
+                                <div>
+                                    <h2 className="text-lg font-bold text-white">Practice by question type</h2>
+                                    <p className="text-xs text-zinc-400 mt-1">
+                                        Choose a Reading, Listening, or Writing question family. Practice with authentic Cambridge context and focused feedback.
+                                    </p>
+                                </div>
+                                {isLoadingCatalog && (
+                                    <span className="study-glass-well px-3 py-1 rounded-full text-[11px] text-amber-300 shrink-0">
+                                        Syncing live question bank…
+                                    </span>
                                 )}
                             </div>
-                        </div>
-                    </>
-                )}
 
-                {/* ═══ QUESTION TYPES TAB ═══ */}
-                {activeTab === 'question_types' && (
-                    <>
-                        <div className="mb-6 flex items-center justify-between gap-4">
-                            <div>
-                                <h2 className="text-lg font-bold text-white">Practice by question type</h2>
-                                <p className="text-xs text-zinc-400 mt-1">Choose a Reading, Listening, or Writing question family. Practice with authentic Cambridge context and focused feedback.</p>
-                            </div>
-                            {isLoadingCatalog && (
-                                <span className="text-[11px] text-zinc-400 shrink-0">Syncing live question bank…</span>
-                            )}
-                        </div>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                {/* Reading Drills */}
+                                <div className="flex flex-col">
+                                    <h3 className="text-sm font-bold text-white flex items-center gap-2.5 flex-shrink-0 pb-3">
+                                        <StudySquircle tone="sky" size="sm">
+                                            <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+                                        </StudySquircle>
+                                        <span>Reading</span>
+                                    </h3>
+                                    <div className="space-y-2.5 pr-1">
+                                        {READING_DRILLS.map((drill, idx) => {
+                                            const targets = getResolvedTargetsForDrill(drill.id, 'reading');
+                                            const liveDrillsCount = targets.length;
+                                            const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                            const isDisabled = liveDrillsCount === 0;
+                                            return (
+                                                <StudyGlassCard
+                                                    key={drill.id}
+                                                    interactive={!isDisabled}
+                                                    staggerIndex={idx < 6 ? idx : undefined}
+                                                    onClick={!isDisabled ? () => handleDrillClick(drill) : undefined}
+                                                    className={`p-4 flex items-center gap-3 ${isDisabled ? 'opacity-45 cursor-not-allowed' : ''}`}
+                                                >
+                                                    <div className="flex-1 min-w-0">
+                                                        <h4 className="text-sm font-semibold text-white capitalize">{drill.title}</h4>
+                                                        <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                                                            {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                        </p>
+                                                        <p className="text-[11px] text-zinc-500 mt-1 line-clamp-1">{drill.description}</p>
+                                                    </div>
+                                                    <div className="study-glass-well text-sky-300 p-2 rounded-[10px] shrink-0">
+                                                        <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                                                    </div>
+                                                </StudyGlassCard>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                            {/* Reading Drills */}
-                            <div className="flex flex-col">
-                                <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-shrink-0 pb-3">
-                                    <span className="bg-blue-500/10 border border-blue-500/20 p-1.5 rounded-lg text-blue-400">
-                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" /></svg>
-                                    </span>
-                                    Reading
-                                </h3>
-                                <div className="space-y-2 pr-1">
-                                    {READING_DRILLS.map(drill => {
-                                        const targets = getResolvedTargetsForDrill(drill.id, 'reading');
-                                        const liveDrillsCount = targets.length;
-                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
-                                        const isDisabled = liveDrillsCount === 0;
-                                        return (
-                                            <button
-                                                key={drill.id}
-                                                disabled={isDisabled}
-                                                onClick={() => handleDrillClick(drill)}
-                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
-                                            >
-                                                <div className="flex-1 min-w-0">
-                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
-                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
-                                                    </p>
-                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                                </div>
-                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-blue-400 p-2 rounded-lg shrink-0">
-                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                                </div>
-                                            </button>
-                                        );
-                                    })}
+                                {/* Listening Drills */}
+                                <div className="flex flex-col">
+                                    <h3 className="text-sm font-bold text-white flex items-center gap-2.5 flex-shrink-0 pb-3">
+                                        <StudySquircle tone="emerald" size="sm">
+                                            <Headphones className="w-4 h-4" strokeWidth={1.75} />
+                                        </StudySquircle>
+                                        <span>Listening</span>
+                                    </h3>
+                                    <div className="space-y-2.5 pr-1">
+                                        {LISTEN_DRILLS.map((drill, idx) => {
+                                            const targets = getResolvedTargetsForDrill(drill.id, 'listening');
+                                            const liveDrillsCount = targets.length;
+                                            const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                            const isDisabled = liveDrillsCount === 0;
+                                            return (
+                                                <StudyGlassCard
+                                                    key={drill.id}
+                                                    interactive={!isDisabled}
+                                                    staggerIndex={idx < 6 ? idx : undefined}
+                                                    onClick={!isDisabled ? () => handleDrillClick(drill) : undefined}
+                                                    className={`p-4 flex items-center gap-3 ${isDisabled ? 'opacity-45 cursor-not-allowed' : ''}`}
+                                                >
+                                                    <div className="flex-1 min-w-0">
+                                                        <h4 className="text-sm font-semibold text-white capitalize">{drill.title}</h4>
+                                                        <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                                                            {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                        </p>
+                                                        <p className="text-[11px] text-zinc-500 mt-1 line-clamp-1">{drill.description}</p>
+                                                    </div>
+                                                    <div className="study-glass-well text-emerald-300 p-2 rounded-[10px] shrink-0">
+                                                        <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                                                    </div>
+                                                </StudyGlassCard>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {/* Writing Drills */}
+                                <div className="flex flex-col">
+                                    <h3 className="text-sm font-bold text-white flex items-center gap-2.5 flex-shrink-0 pb-3">
+                                        <StudySquircle tone="amber" size="sm">
+                                            <PenTool className="w-4 h-4" strokeWidth={1.75} />
+                                        </StudySquircle>
+                                        <span>Writing</span>
+                                    </h3>
+                                    <div className="space-y-2.5 pr-1">
+                                        {WRITING_DRILLS.map((drill, idx) => {
+                                            const targets = getResolvedTargetsForDrill(drill.id, 'writing');
+                                            const liveDrillsCount = targets.length;
+                                            const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
+                                            const isDisabled = liveDrillsCount === 0;
+                                            return (
+                                                <StudyGlassCard
+                                                    key={drill.id}
+                                                    interactive={!isDisabled}
+                                                    staggerIndex={idx < 6 ? idx : undefined}
+                                                    onClick={!isDisabled ? () => handleDrillClick(drill) : undefined}
+                                                    className={`p-4 flex items-center gap-3 ${isDisabled ? 'opacity-45 cursor-not-allowed' : ''}`}
+                                                >
+                                                    <div className="flex-1 min-w-0">
+                                                        <h4 className="text-sm font-semibold text-white capitalize">{drill.title}</h4>
+                                                        <p className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
+                                                            {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
+                                                        </p>
+                                                        <p className="text-[11px] text-zinc-500 mt-1 line-clamp-1">{drill.description}</p>
+                                                    </div>
+                                                    <div className="study-glass-well text-amber-300 p-2 rounded-[10px] shrink-0">
+                                                        <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                                                    </div>
+                                                </StudyGlassCard>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
                             </div>
-
-                            {/* Listening Drills */}
-                            <div className="flex flex-col">
-                                <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-shrink-0 pb-3">
-                                    <span className="bg-emerald-500/10 border border-emerald-500/20 p-1.5 rounded-lg text-emerald-400">
-                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M9 10a1 1 0 011-1h1a1 1 0 011 1v4a1 1 0 01-1 1h-1a1 1 0 01-1-1v-4z" /></svg>
-                                    </span>
-                                    Listening
-                                </h3>
-                                <div className="space-y-2 pr-1">
-                                    {LISTEN_DRILLS.map(drill => {
-                                        const targets = getResolvedTargetsForDrill(drill.id, 'listening');
-                                        const liveDrillsCount = targets.length;
-                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
-                                        const isDisabled = liveDrillsCount === 0;
-                                        return (
-                                            <button
-                                                key={drill.id}
-                                                disabled={isDisabled}
-                                                onClick={() => handleDrillClick(drill)}
-                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
-                                            >
-                                                <div className="flex-1 min-w-0">
-                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
-                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
-                                                    </p>
-                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                                </div>
-                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-emerald-400 p-2 rounded-lg shrink-0">
-                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                                </div>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            {/* Writing Drills */}
-                            <div className="flex flex-col">
-                                <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-shrink-0 pb-3">
-                                    <span className="bg-amber-500/10 border border-amber-500/20 p-1.5 rounded-lg text-amber-400">
-                                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-                                    </span>
-                                    Writing
-                                </h3>
-                                <div className="space-y-2 pr-1">
-                                    {WRITING_DRILLS.map(drill => {
-                                        const targets = getResolvedTargetsForDrill(drill.id, 'writing');
-                                        const liveDrillsCount = targets.length;
-                                        const liveQuestionsCount = targets.reduce((sum, t) => sum + (t.questionCount || 1), 0);
-                                        const isDisabled = liveDrillsCount === 0;
-                                        return (
-                                            <button
-                                                key={drill.id}
-                                                disabled={isDisabled}
-                                                onClick={() => handleDrillClick(drill)}
-                                                className={`w-full bg-[#141519] border border-zinc-800/80 rounded-xl p-4 flex items-center gap-3 transition-all text-left ${isDisabled ? 'opacity-45 cursor-not-allowed' : 'hover:border-zinc-700'}`}
-                                            >
-                                                <div className="flex-1 min-w-0">
-                                                    <h4 className="text-sm font-bold text-white capitalize">{drill.title}</h4>
-                                                    <p className="text-[11px] text-zinc-500 mt-0.5">
-                                                        {liveDrillsCount} {liveDrillsCount === 1 ? 'drill' : 'drills'} · {liveQuestionsCount} {liveQuestionsCount === 1 ? 'question' : 'questions'}
-                                                    </p>
-                                                    <p className="text-[11px] text-zinc-600 mt-1 line-clamp-1">{drill.description}</p>
-                                                </div>
-                                                <div className="bg-zinc-800/80 hover:bg-zinc-700 text-amber-400 p-2 rounded-lg shrink-0">
-                                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" /></svg>
-                                                </div>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        </div>
-                    </>
-                )}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
             </div>
+
+            {/* Frosted Launch Confirmation Modal */}
+            <AnimatePresence>
+                {pendingLaunch && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 z-50 bg-[#090A0E]/80 backdrop-blur-md flex items-center justify-center p-4"
+                        onClick={() => setPendingLaunch(null)}
+                    >
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                            transition={STUDY_SPRING}
+                            onClick={(e) => e.stopPropagation()}
+                            className="study-glass-floating rounded-[22px] max-w-md w-full p-6 relative"
+                        >
+                            <button
+                                type="button"
+                                onClick={() => setPendingLaunch(null)}
+                                className="absolute top-4 right-4 text-zinc-400 hover:text-white p-1.5 rounded-[10px] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                            >
+                                <X className="w-4 h-4" strokeWidth={1.75} />
+                            </button>
+
+                            {pendingLaunch.kind === 'part' ? (
+                                <>
+                                    <div className="flex items-center gap-3 mb-4 pr-8">
+                                        <StudySquircle tone="amber" size="md">
+                                            {(() => {
+                                                const Icon = SkillIconMap[pendingLaunch.skill];
+                                                return <Icon className="w-4 h-4" strokeWidth={1.75} />;
+                                            })()}
+                                        </StudySquircle>
+                                        <div>
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                                                Ready to Launch · {SKILL_CONFIG[pendingLaunch.skill].label}
+                                            </span>
+                                            <h3 className="text-base font-bold text-white">{pendingLaunch.title}</h3>
+                                        </div>
+                                    </div>
+                                    <div className="study-glass-well rounded-[14px] p-4 mb-5 space-y-1.5">
+                                        <p className="text-xs text-zinc-300 font-medium">{pendingLaunch.subtitle}</p>
+                                        <p className="text-[11px] text-zinc-400 tabular-nums">
+                                            Target Pace: {SKILL_CONFIG[pendingLaunch.skill].subtitle} · Isolated Part Practice Mode
+                                        </p>
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <div className="flex items-center gap-3 mb-4 pr-8">
+                                        <StudySquircle tone="amber" size="md">
+                                            {(() => {
+                                                const Icon = SkillIconMap[pendingLaunch.drill.skill];
+                                                return <Icon className="w-4 h-4" strokeWidth={1.75} />;
+                                            })()}
+                                        </StudySquircle>
+                                        <div>
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                                                Question Type Drill · {pendingLaunch.drill.skill}
+                                            </span>
+                                            <h3 className="text-base font-bold text-white">{pendingLaunch.drill.title}</h3>
+                                        </div>
+                                    </div>
+                                    <p className="text-xs text-zinc-400 mb-3 leading-relaxed">
+                                        {pendingLaunch.drill.description}
+                                    </p>
+                                    <div className="study-glass-well rounded-[14px] p-3.5 mb-5 space-y-2">
+                                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                                            <span>Selected Cambridge Passage</span>
+                                            <span className="tabular-nums text-amber-300 font-semibold">
+                                                {pendingLaunch.targetIndex + 1} / {pendingLaunch.targets.length} available
+                                            </span>
+                                        </div>
+                                        <p className="text-xs font-semibold text-white">
+                                            {pendingLaunch.targets[pendingLaunch.targetIndex].examTitle} · Part{' '}
+                                            {pendingLaunch.targets[pendingLaunch.targetIndex].practicePart}
+                                        </p>
+                                        {pendingLaunch.targets.length > 1 && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setPendingLaunch((prev) =>
+                                                        prev && prev.kind === 'drill'
+                                                            ? {
+                                                                ...prev,
+                                                                targetIndex: (prev.targetIndex + 1) % prev.targets.length,
+                                                              }
+                                                            : prev
+                                                    )
+                                                }
+                                                className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+                                            >
+                                                Cycle to another Cambridge source →
+                                            </button>
+                                        )}
+                                    </div>
+                                </>
+                            )}
+
+                            <div className="flex items-center gap-2.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setPendingLaunch(null)}
+                                    className="study-glass-well px-4 py-2.5 rounded-[14px] text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <motion.button
+                                    type="button"
+                                    whileTap={{ scale: 0.98 }}
+                                    transition={STUDY_SPRING}
+                                    onClick={confirmPendingLaunch}
+                                    className="flex-1 py-2.5 rounded-[14px] bg-[#FAFAFA] hover:bg-white text-[#090A0E] text-xs font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                                >
+                                    <Play className="w-3.5 h-3.5 fill-current" strokeWidth={1.75} />
+                                    <span>Launch Practice</span>
+                                </motion.button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
         </div>
     );
 };

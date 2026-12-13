@@ -1,8 +1,12 @@
-
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { BookOpen, ClipboardList, SlidersHorizontal, CheckCircle2 } from 'lucide-react';
 import { LearningMethod } from './types';
-import { BookOpenIcon, ClipboardIcon, SettingsIcon, CheckCircleIcon } from '../icons';
+import {
+    EngagementGlassCard,
+    EngagementSquircle,
+    ENGAGEMENT_SPRING,
+} from '../shared/EngagementGlassPrimitives';
 
 interface DiagnosticsSidebarProps {
     methods: LearningMethod[];
@@ -19,7 +23,7 @@ const DiagnosticsSidebar: React.FC<DiagnosticsSidebarProps> = ({
 }) => {
     const [localText, setLocalText] = useState(customFrameworkText);
     const [saved, setSaved] = useState(false);
-    const activeMethods = methods.filter(m => selectedIds.includes(m.id));
+    const activeMethods = methods.filter((m) => selectedIds.includes(m.id));
 
     const handleSave = () => {
         onSaveFramework(localText);
@@ -30,97 +34,101 @@ const DiagnosticsSidebar: React.FC<DiagnosticsSidebarProps> = ({
     return (
         <div className="space-y-5">
             {/* Active Course Building Blocks */}
-            <motion.div
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.35 }}
-                className="dark:bg-[#121212] bg-white border dark:border-white/10 border-gray-200 rounded-2xl p-5 shadow-sm"
-            >
-                <div className="flex items-center gap-2.5 mb-4">
-                    <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-400">
-                        <BookOpenIcon className="w-4 h-4" />
+            <EngagementGlassCard staggerIndex={0} className="rounded-[22px] p-5">
+                <div className="flex items-center gap-3 mb-4">
+                    <EngagementSquircle tone="amber" size="sm">
+                        <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+                    </EngagementSquircle>
+                    <div>
+                        <h3 className="font-semibold text-zinc-100 text-sm">Active Building Blocks</h3>
+                        <p className="text-[11px] text-zinc-400">Live cognitive stack</p>
                     </div>
-                    <h3 className="font-bold dark:text-white text-black text-sm">Active Building Blocks</h3>
                 </div>
 
                 {activeMethods.length === 0 ? (
-                    <p className="text-xs dark:text-gray-600 text-neutral-400 italic">
-                        No methods selected. Toggle methodologies above to populate your learning stack.
-                    </p>
+                    <div className="eg-glass-well rounded-[14px] p-3.5">
+                        <p className="text-xs text-zinc-400 italic">
+                            No methods selected. Toggle methodologies to populate your learning stack.
+                        </p>
+                    </div>
                 ) : (
                     <div className="space-y-2.5">
                         <AnimatePresence mode="popLayout">
-                            {activeMethods.map(m => (
+                            {activeMethods.map((m) => (
                                 <motion.div
                                     key={m.id}
                                     layout
-                                    initial={{ opacity: 0, height: 0 }}
-                                    animate={{ opacity: 1, height: 'auto' }}
-                                    exit={{ opacity: 0, height: 0 }}
-                                    className="flex items-center gap-3 dark:bg-emerald-500/5 bg-emerald-50 dark:border-emerald-500/20 border-emerald-500/30 rounded-lg px-3.5 py-2.5 border"
+                                    initial={{ opacity: 0, y: 6 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, scale: 0.96 }}
+                                    transition={ENGAGEMENT_SPRING}
+                                    className="eg-glass-well flex items-center gap-3 rounded-[14px] px-3.5 py-2.5 border-[#F59E0B]/20"
                                 >
-                                    <CheckCircleIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+                                    <CheckCircle2 className="w-4 h-4 text-[#F59E0B] shrink-0" strokeWidth={1.75} />
                                     <div className="min-w-0 flex-1">
-                                        <p className="text-sm font-semibold dark:text-white text-black truncate">{m.name}</p>
-                                        <p className="text-[10px] dark:text-gray-500 text-neutral-500 truncate">{m.applicationSpace}</p>
+                                        <p className="text-xs font-semibold text-zinc-100 truncate">{m.name}</p>
+                                        <p className="text-[10px] text-zinc-400 truncate mt-0.5">{m.applicationSpace}</p>
                                     </div>
                                 </motion.div>
                             ))}
                         </AnimatePresence>
-                        <div className="pt-2 flex items-center justify-between text-xs dark:text-gray-600 text-neutral-500">
-                            <span>{activeMethods.length} method{activeMethods.length !== 1 ? 's' : ''} active</span>
-                            <span className="dark:text-emerald-400 text-emerald-600 font-medium">
-                                {activeMethods.length === 4 ? 'Full stack' : `${4 - activeMethods.length} more available`}
+                        <div className="pt-2 flex items-center justify-between text-xs text-zinc-400 tabular-nums">
+                            <span>
+                                {activeMethods.length} method{activeMethods.length !== 1 ? 's' : ''} active
+                            </span>
+                            <span className="text-[#F59E0B] font-medium">
+                                {activeMethods.length === methods.length
+                                    ? 'Full stack'
+                                    : `${methods.length - activeMethods.length} more available`}
                             </span>
                         </div>
                     </div>
                 )}
-            </motion.div>
+            </EngagementGlassCard>
 
             {/* Inject Custom Learning Rules */}
-            <motion.div
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.35, delay: 0.1 }}
-                className="dark:bg-[#121212] bg-white border dark:border-white/10 border-gray-200 rounded-2xl p-5 shadow-sm"
-            >
-                <div className="flex items-center gap-2.5 mb-4">
-                    <div className="p-1.5 rounded-lg bg-purple-500/10 text-purple-400">
-                        <ClipboardIcon className="w-4 h-4" />
+            <EngagementGlassCard staggerIndex={1} className="rounded-[22px] p-5">
+                <div className="flex items-center gap-3 mb-4">
+                    <EngagementSquircle tone="neutral" size="sm">
+                        <ClipboardList className="w-4 h-4" strokeWidth={1.75} />
+                    </EngagementSquircle>
+                    <div>
+                        <h3 className="font-semibold text-zinc-100 text-sm">Inject Custom Learning Rules</h3>
+                        <p className="text-[11px] text-zinc-400">Prompt-level constraints</p>
                     </div>
-                    <h3 className="font-bold dark:text-white text-black text-sm">Inject Custom Learning Rules</h3>
                 </div>
 
-                <p className="text-xs dark:text-gray-500 text-neutral-500 mb-3 leading-relaxed">
+                <p className="text-xs text-zinc-400 mb-3 leading-relaxed">
                     Write markdown strings describing your personal learning workflows, preferences, or constraints.
                     These will be injected into course generation prompts.
                 </p>
 
                 <textarea
                     value={localText}
-                    onChange={e => setLocalText(e.target.value)}
+                    onChange={(e) => setLocalText(e.target.value)}
                     placeholder={`e.g. "I prefer visual explanations over text. For any new topic, first find a 3Blue1Brown-style animation, then read the paper, then implement from scratch."`}
-                    className="w-full h-28 dark:bg-black bg-neutral-50 border dark:border-white/10 border-gray-200 rounded-xl px-4 py-3 text-sm dark:text-gray-300 text-neutral-700 placeholder-gray-500 resize-none focus:outline-none focus:border-emerald-500/50 transition-colors custom-scrollbar"
+                    className="eg-glass-well eg-scroll w-full h-28 rounded-[14px] px-4 py-3 text-xs sm:text-sm text-zinc-200 placeholder-zinc-500 resize-none focus:outline-none focus:border-[#F59E0B]/40 transition-colors"
                 />
 
                 <button
+                    type="button"
                     onClick={handleSave}
                     disabled={localText === customFrameworkText && saved}
-                    className="w-full mt-3 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-all bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full mt-3 flex items-center justify-center gap-2 py-2.5 rounded-[14px] text-xs sm:text-sm font-semibold transition-colors bg-[#FAFAFA] hover:bg-zinc-200 text-[#090A0E] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                     {saved ? (
                         <>
-                            <CheckCircleIcon className="w-4 h-4" />
-                            Saved
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" strokeWidth={2} />
+                            <span>Saved</span>
                         </>
                     ) : (
                         <>
-                            <SettingsIcon className="w-4 h-4" />
-                            Save Framework Rules
+                            <SlidersHorizontal className="w-4 h-4" strokeWidth={1.75} />
+                            <span>Save Framework Rules</span>
                         </>
                     )}
                 </button>
-            </motion.div>
+            </EngagementGlassCard>
         </div>
     );
 };

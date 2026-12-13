@@ -1,0 +1,200 @@
+/* ============================================================================
+   IELTS Dynasty — Settings Overlay (iOS 26 Liquid Glass System)
+   Scoped cleanly to frontend/components/settings/*
+   ============================================================================ */
+
+.settings-glass-shell {
+  background: linear-gradient(180deg, rgba(24, 27, 34, 0.84) 0%, rgba(13, 15, 20, 0.9) 100%);
+  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  backdrop-filter: blur(32px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.04),
+    0 32px 72px -20px rgba(0, 0, 0, 0.86);
+}
+
+.settings-glass-shell.settings-reduce-transparency {
+  background: #111319;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.settings-sidebar-rail {
+  background: rgba(9, 11, 15, 0.48);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+/* Concentric Group Card (NO nested backdrop-filter for 60-120fps scrolling) */
+.settings-group-card {
+  position: relative;
+  background: rgba(20, 22, 29, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 10px 28px -18px rgba(0, 0, 0, 0.7);
+  transition: border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-group-card:hover {
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.settings-sheen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    240px circle at var(--gx, 50%) var(--gy, 0%),
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(255, 255, 255, 0.02) 40%,
+    transparent 72%
+  );
+  transition: opacity 220ms ease;
+  z-index: 1;
+}
+
+.settings-sheen:hover::before {
+  opacity: 1;
+}
+
+.settings-sheen > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* Recessed Tactile Wells */
+.settings-glass-well {
+  background: rgba(8, 10, 14, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Circular Liquid Glass Button */
+.settings-glass-icon-btn {
+  background: linear-gradient(180deg, rgba(34, 38, 48, 0.76) 0%, rgba(20, 23, 30, 0.68) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 16px -8px rgba(0, 0, 0, 0.7);
+  transition:
+    border-color 180ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-glass-icon-btn:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.settings-glass-icon-btn:active {
+  transform: scale(0.91);
+}
+
+/* Layered Translucent Squircles */
+.settings-squircle-amber {
+  background: linear-gradient(160deg, rgba(245, 158, 11, 0.24) 0%, rgba(245, 158, 11, 0.09) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  color: #F59E0B;
+}
+
+.settings-squircle-emerald {
+  background: linear-gradient(160deg, rgba(34, 197, 94, 0.22) 0%, rgba(34, 197, 94, 0.08) 100%);
+  border: 1px solid rgba(34, 197, 94, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #4ADE80;
+}
+
+.settings-squircle-indigo {
+  background: linear-gradient(160deg, rgba(129, 140, 248, 0.22) 0%, rgba(99, 102, 241, 0.08) 100%);
+  border: 1px solid rgba(129, 140, 248, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #A5B4FC;
+}
+
+.settings-squircle-sky {
+  background: linear-gradient(160deg, rgba(56, 189, 248, 0.22) 0%, rgba(56, 189, 248, 0.08) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #7DD3FC;
+}
+
+.settings-squircle-rose {
+  background: linear-gradient(160deg, rgba(244, 63, 94, 0.22) 0%, rgba(244, 63, 94, 0.08) 100%);
+  border: 1px solid rgba(244, 63, 94, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #FDA4AF;
+}
+
+.settings-squircle-neutral {
+  background: linear-gradient(160deg, rgba(52, 56, 68, 0.72) 0%, rgba(28, 31, 39, 0.68) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: #E4E4E7;
+}
+
+/* Custom Range Slider */
+.settings-range-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+}
+
+.settings-range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #FAFAFA;
+  border: 2px solid #F59E0B;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms ease;
+}
+
+.settings-range-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+/* Thin Custom Scrollbar */
+.settings-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.settings-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-glass-shell,
+  .settings-group-card,
+  .settings-glass-icon-btn,
+  .settings-sheen::before,
+  .settings-range-slider::-webkit-slider-thumb {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.settings-reduce-motion * {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}

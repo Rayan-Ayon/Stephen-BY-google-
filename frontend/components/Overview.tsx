@@ -1,10 +1,24 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import DashboardTopHeader from './DashboardTopHeader';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
-    FireIcon, LightningIcon, XIcon,
-    PlayCircleIcon, CalendarIcon, BookOpenIcon, MicIcon,
-    HeadphonesIcon, PenIcon, TargetIcon, ClockIcon
-} from './icons';
+    Flame,
+    Zap,
+    X,
+    PlayCircle,
+    Calendar,
+    BookOpen,
+    Mic,
+    Headphones,
+    PenTool,
+    Target,
+    Clock,
+    Compass,
+    Sparkles,
+    Users,
+    ArrowRight,
+    Check,
+} from 'lucide-react';
+import DashboardTopHeader from './DashboardTopHeader';
 import { supabase } from '../supabaseClient';
 import { StudyPlanOnboardingWizard } from './study-plan/StudyPlanOnboardingWizard';
 import { API_BASE_URL } from '@/src/config/api';
@@ -20,6 +34,13 @@ import {
     subscribeToActivityUpdates,
     toLocalDateKey,
 } from '@/services/streakService';
+import {
+    STUDY_SPRING,
+    StudyAmbientField,
+    StudyGlassCard,
+    StudySquircle,
+    type StudySquircleTone,
+} from './shared/StudyGlassPrimitives';
 
 interface OverviewMetrics {
     user_email: string;
@@ -327,552 +348,701 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
         ? Math.max(0, donutCircumference - (donutCircumference * (overallBandVal / 9.0)))
         : donutCircumference;
 
+    const skillBreakdownRows: Array<{
+        label: string;
+        key: keyof OverviewMetrics['skills'];
+        icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+        tone: StudySquircleTone;
+        barClass: string;
+    }> = [
+        { label: 'Reading', key: 'reading', icon: BookOpen, tone: 'sky', barClass: 'bg-sky-400' },
+        { label: 'Listening', key: 'listening', icon: Headphones, tone: 'amber', barClass: 'bg-amber-400' },
+        { label: 'Writing', key: 'writing', icon: PenTool, tone: 'emerald', barClass: 'bg-emerald-400' },
+        { label: 'Speaking', key: 'speaking', icon: Mic, tone: 'slate', barClass: 'bg-slate-300' },
+    ];
+
     return (
-        <div className="w-full min-h-screen bg-[#0D0F12] text-slate-100 p-6 space-y-6 font-sans">
+        <div className="study-shell w-full min-h-screen p-4 sm:p-6 font-sans">
+            <StudyAmbientField />
 
-            {/* ═══════════════════════════════════════════
-                1. TOP HEADER BAR
-                (Spans 100% Width Across Both Columns)
-            ═══════════════════════════════════════════ */}
-            <div className="w-full">
+            <div className="relative z-10 max-w-[1440px] mx-auto space-y-6">
+                {/* ═══════════════════════════════════════════
+                    1. TOP HEADER BAR
+                ═══════════════════════════════════════════ */}
                 <DashboardTopHeader userEmail={userEmail} onNavigate={onNavigate} />
-            </div>
-
-            {/* ═══════════════════════════════════════════
-                2. MAIN 2-COLUMN DASHBOARD GRID
-            ═══════════════════════════════════════════ */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 
                 {/* ═══════════════════════════════════════════
-                    LEFT COLUMN: Main Feed (lg:col-span-8)
+                    2. MAIN 2-COLUMN DASHBOARD GRID
                 ═══════════════════════════════════════════ */}
-                <div className="lg:col-span-8 space-y-6 overflow-y-auto max-h-[calc(100vh-120px)] pr-2 custom-scrollbar">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 
-                    {/* 1. Header Greeting Area */}
-                    <div className="flex items-start justify-between flex-wrap gap-4">
-                        <div>
-                            <p className="text-gray-400 text-[11px] font-semibold tracking-widest uppercase mb-1">{getGreeting()}</p>
-                            <h1 className="text-[32px] font-bold text-white leading-tight">Welcome back, {username}!</h1>
-                            <p className="text-gray-400 text-sm mt-1">A little practice today. A step closer to your dream score.</p>
-                        </div>
-                        <button
-                            onClick={() => onNavigate('study_plan')}
-                            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#15181E] border border-[#222732] text-slate-300 text-sm font-medium hover:text-white hover:border-slate-600 transition-all shadow-sm"
-                        >
-                            <CalendarIcon className="w-4 h-4" />
-                            View study plan
-                        </button>
-                    </div>
+                    {/* ═══════════════════════════════════════════
+                        LEFT COLUMN: Main Feed (lg:col-span-8)
+                    ═══════════════════════════════════════════ */}
+                    <div className="lg:col-span-8 space-y-6 lg:overflow-y-auto lg:max-h-[calc(100vh-128px)] lg:pr-2 study-scrollbar">
 
-                    {/* Empty Workspace Notice when an Enterprise Coaching Workspace has zero attempts */}
-                    {activeWorkspace.type === 'enterprise' && !isLoading && (metrics?.questions_answered ?? 0) === 0 && metrics?.overall_band == null && (
-                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-center justify-between gap-3">
-                            <span>
-                                No attempts in <strong>{activeWorkspace.name}</strong> yet — start an exam or drill in this workspace to sync telemetry with your coaching center.
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => onNavigate('full_cambridge_mock')}
-                                className="shrink-0 px-3 py-1 rounded-lg bg-amber-500 text-zinc-950 font-bold hover:bg-amber-400 transition-colors"
-                            >
-                                Start Mock
-                            </button>
-                        </div>
-                    )}
-
-                    {/* 2. 4-Card Top Telemetry Bar */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        {/* Overall Band */}
-                        <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 relative shadow-sm">
-                            <div className="absolute top-4 right-4 w-9 h-9 rounded-full bg-[#2C1819] flex items-center justify-center">
-                                <TargetIcon className="w-4 h-4 text-[#FF4D4D]" />
-                            </div>
-                            <p className="text-gray-400 text-[13px] mb-3">Overall Band</p>
-                            <p className="text-[28px] font-bold text-white leading-none mb-1">
-                                {metrics?.overall_band != null ? `Band ${metrics.overall_band}` : '—'}
-                            </p>
-                            <p className="text-gray-500 text-[12px]">
-                                {metrics?.overall_band != null ? 'Current Estimated Band' : 'Take a test to see your band score'}
-                            </p>
-                        </div>
-
-                        {/* Day Streak */}
-                        <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 relative shadow-sm">
-                            <div className="absolute top-4 right-4 w-9 h-9 rounded-full bg-[#261F18] flex items-center justify-center">
-                                <FireIcon className="w-4 h-4 text-[#F59E0B]" />
-                            </div>
-                            <p className="text-gray-400 text-[13px] mb-3">Day Streak</p>
-                            <p className="text-[28px] font-bold text-white leading-none mb-1">
-                                {metrics?.day_streak ?? 0} <span className="text-[14px] font-normal text-gray-400">days</span>
-                            </p>
-                            <p className="text-gray-500 text-[12px]">
-                                {metrics?.day_streak ? 'Keep the momentum going' : 'Start your streak today'}
-                            </p>
-                        </div>
-
-                        {/* Practice Time */}
-                        <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 relative shadow-sm">
-                            <div className="absolute top-4 right-4 w-9 h-9 rounded-full bg-[#142921] flex items-center justify-center">
-                                <ClockIcon className="w-4 h-4 text-[#10B981]" />
-                            </div>
-                            <p className="text-gray-400 text-[13px] mb-1">Practice time</p>
-                            <p className="text-[11px] text-[#10B981] font-medium mb-1">Last 7 days</p>
-                            <p className="text-[28px] font-bold text-white leading-none mb-3">
-                                {metrics?.practice_time_7d_min ?? 0} <span className="text-[14px] font-normal text-gray-400">min</span>
-                            </p>
-                            <div className="border-t border-[#222732] pt-2 flex items-center justify-between">
-                                <span className="text-gray-500 text-[11px]">Total tracked</span>
-                                <span className="text-gray-400 text-[11px] font-medium">{metrics?.practice_time_total_min ?? 0} min</span>
-                            </div>
-                        </div>
-
-                        {/* Total Experience */}
-                        <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 relative shadow-sm">
-                            <div className="absolute top-4 right-4 w-9 h-9 rounded-full bg-[#21182B] flex items-center justify-center">
-                                <LightningIcon className="w-4 h-4 text-[#A855F7]" />
-                            </div>
-                            <p className="text-gray-400 text-[13px] mb-3">Total experience</p>
-                            <p className="text-[28px] font-bold text-white leading-none mb-1">{metrics?.total_xp ?? 0} XP</p>
-                            <p className="text-gray-500 text-[12px]">Every effort adds up</p>
-                        </div>
-                    </div>
-
-                    {/* 3. Video Walkthrough Tour Card */}
-                    {!tourDismissed && (
-                        <div className="rounded-2xl bg-[#161316] border border-[#2A1B1E] p-5 flex flex-col sm:flex-row gap-5 relative">
-                            <button
-                                onClick={handleDismissTour}
-                                className="absolute top-4 right-4 text-gray-400 hover:text-white transition-colors"
-                                title="Dismiss tour"
-                            >
-                                <XIcon className="w-5 h-5" />
-                            </button>
-
-                            {/* Video Thumbnail */}
-                            <div
-                                onClick={() => setIsTourModalOpen(true)}
-                                className="w-[180px] shrink-0 cursor-pointer group"
-                            >
-                                <div className="relative rounded-xl overflow-hidden bg-[#222732] aspect-video group-hover:scale-105 transition-transform">
-                                    <div className="absolute inset-0 flex items-center justify-center">
-                                        <div className="w-11 h-11 rounded-full bg-[#E11D48]/80 group-hover:bg-[#E11D48] flex items-center justify-center transition-colors">
-                                            <PlayCircleIcon className="w-7 h-7 text-white" />
-                                        </div>
-                                    </div>
-                                    <div className="absolute bottom-2 right-2 bg-black/70 text-white text-[10px] font-bold px-2 py-0.5 rounded">
-                                        5:38
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Content */}
-                            <div className="flex-1 flex flex-col justify-center">
-                                <div className="inline-flex items-center gap-1 bg-[#32181C] text-[#E11D48] text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full w-fit mb-3">
-                                    <span>🧭</span> NEW HERE?
-                                </div>
-                                <h3 className="text-lg font-bold text-white mb-1">Take the 5-minute IELTSly dashboard tour</h3>
-                                <p className="text-gray-400 text-[13px] mb-4">Learn the diagnostic test, content library, and every feature in one quick walkthrough.</p>
-                                <div className="flex items-center gap-4 flex-wrap">
-                                    <button
-                                        onClick={() => setIsTourModalOpen(true)}
-                                        className="bg-[#E11D48] hover:bg-[#BE123C] text-white text-sm font-semibold px-5 py-2.5 rounded-full transition-all flex items-center gap-2 cursor-pointer"
-                                    >
-                                        <PlayCircleIcon className="w-4 h-4" />
-                                        Watch the tour
-                                    </button>
-                                    <button
-                                        onClick={() => onNavigate('free_content_library')}
-                                        className="text-[#FF4D4D] text-sm font-semibold hover:underline cursor-pointer"
-                                    >
-                                        See all 10 tutorials →
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* 4. Your Next Chapter Banner */}
-                    <div className="rounded-2xl overflow-hidden relative" style={{ background: 'linear-gradient(135deg, #1F1113 0%, #141113 100%)' }}>
-                        <div className="absolute right-0 top-0 bottom-0 w-1/3 flex items-center justify-center opacity-30">
-                            <div className="w-48 h-48 rounded-full border-[3px] border-[#FF4D4D]/30 flex items-center justify-center">
-                                <div className="w-32 h-32 rounded-full border-[2px] border-[#FF4D4D]/20 flex items-center justify-center">
-                                    <span className="text-5xl">🐦</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="relative z-10 p-8 max-w-lg">
-                            <p className="text-[#FF4D4D] text-[11px] font-bold tracking-widest uppercase mb-3">YOUR NEXT CHAPTER</p>
-                            <h2 className="text-[32px] font-extrabold text-white leading-tight mb-3">
-                                Big dreams.<br />Small daily steps.
-                            </h2>
-                            <p className="text-[#A0A6B2] text-[13px] mb-5">Your next band starts with today's practice. Let's make it count, together.</p>
-                            <button
-                                onClick={handleContinueLearning}
-                                className="bg-[#E11D48] hover:bg-[#BE123C] text-white text-sm font-semibold px-6 py-3 rounded-full transition-all shadow-md cursor-pointer"
-                            >
-                                Continue learning →
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* 5. Practice Skills Grid */}
-                    <div>
-                        <div className="flex items-center justify-between mb-4">
+                        {/* 1. Header Greeting Area */}
+                        <div className="flex items-start justify-between flex-wrap gap-4">
                             <div>
-                                <h3 className="text-lg font-bold text-white">Make time for your skills</h3>
-                                <p className="text-gray-400 text-[13px]">Four skills. One step closer to your goal.</p>
-                            </div>
-                            <button
-                                onClick={() => onNavigate('part_practice')}
-                                className="text-[#FF4D4D] text-sm font-semibold hover:underline"
-                            >
-                                All tests →
-                            </button>
-                        </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                            {[
-                                { key: 'reading_hub', module: 'reading', label: 'Reading', icon: BookOpenIcon, iconBg: '#1E293B', iconColor: '#3B82F6', linkColor: 'text-[#3B82F6]' },
-                                { key: 'listening_engine', module: 'listening', label: 'Listening', icon: HeadphonesIcon, iconBg: '#2E1E18', iconColor: '#F97316', linkColor: 'text-[#F97316]' },
-                                { key: 'writing_lab', module: 'writing', label: 'Writing', icon: PenIcon, iconBg: '#142E23', iconColor: '#10B981', linkColor: 'text-[#10B981]' },
-                                { key: 'speaking_studio', module: 'speaking', label: 'Speaking', icon: MicIcon, iconBg: '#261B33', iconColor: '#A855F7', linkColor: 'text-[#A855F7]' },
-                            ].map((skill) => {
-                                const Icon = skill.icon;
-                                const score = metrics?.skills?.[skill.module as keyof typeof metrics.skills];
-                                const scoreText = score != null ? `Band ${score}` : 'No score yet';
-
-                                return (
-                                    <div key={skill.key} className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 flex flex-col shadow-sm">
-                                        <div className="w-10 h-10 rounded-xl flex items-center justify-center mb-3" style={{ backgroundColor: skill.iconBg }}>
-                                            <Icon className="w-5 h-5" style={{ color: skill.iconColor }} />
-                                        </div>
-                                        <h4 className="text-[14px] font-bold text-white mb-0.5">{skill.label}</h4>
-                                        <p className="text-[12px] text-gray-500 mb-3">{scoreText}</p>
-                                        <button
-                                            onClick={() => onNavigate(skill.key)}
-                                            className={`text-[13px] font-semibold ${skill.linkColor} hover:underline mt-auto text-left cursor-pointer`}
-                                        >
-                                            Practice →
-                                        </button>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-
-                    {/* 6. Today's Tasks */}
-                    <div>
-                        <div className="flex items-center justify-between mb-4">
-                            <div>
-                                <h3 className="text-lg font-bold text-white">Today's Tasks</h3>
-                                <p className="text-gray-400 text-[13px]">
-                                    Your tasks for today ({completedTasksCount}/{totalTasksCount} completed)
+                                <p className="text-amber-400/90 text-[11px] font-semibold tracking-widest uppercase mb-1.5">
+                                    {getGreeting()}
+                                </p>
+                                <h1 className="text-[28px] sm:text-[32px] font-bold text-white leading-tight tracking-tight">
+                                    Welcome back, {username}!
+                                </h1>
+                                <p className="text-zinc-400 text-sm mt-1">
+                                    A little practice today. A step closer to your dream score.
                                 </p>
                             </div>
-                            <button
+                            <motion.button
+                                type="button"
+                                whileHover={{ y: -1 }}
+                                whileTap={{ scale: 0.97 }}
+                                transition={STUDY_SPRING}
                                 onClick={() => onNavigate('study_plan')}
-                                className="text-[#FF4D4D] text-sm font-semibold hover:underline"
+                                className="study-glass-well hover:border-white/20 flex items-center gap-2 px-4 py-2.5 rounded-[14px] text-zinc-200 text-sm font-medium hover:text-white transition-colors cursor-pointer"
                             >
-                                View plan →
-                            </button>
+                                <Calendar className="w-4 h-4 text-amber-400" strokeWidth={1.75} />
+                                <span>View study plan</span>
+                            </motion.button>
                         </div>
 
-                        {metrics?.todays_tasks && metrics.todays_tasks.length > 0 ? (
-                            <div className="space-y-3">
-                                {metrics.todays_tasks.map((task: any, idx: number) => {
-                                    const mod = (task.module || '').toLowerCase();
-                                    const isSpeak = mod.includes('speak');
-                                    const isWrite = mod.includes('writ');
-                                    const isRead = mod.includes('read');
+                        {/* Empty Workspace Notice when an Enterprise Coaching Workspace has zero attempts */}
+                        {activeWorkspace.type === 'enterprise' && !isLoading && (metrics?.questions_answered ?? 0) === 0 && metrics?.overall_band == null && (
+                            <motion.div
+                                initial={{ opacity: 0, y: 6 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={STUDY_SPRING}
+                                className="rounded-[18px] border border-amber-500/25 bg-amber-500/[0.08] px-4 py-3 text-xs text-amber-100 flex items-center justify-between gap-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                            >
+                                <span>
+                                    No attempts in <strong className="text-amber-300">{activeWorkspace.name}</strong> yet — start an exam or drill in this workspace to sync telemetry with your coaching center.
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate('full_cambridge_mock')}
+                                    className="shrink-0 px-3.5 py-1.5 rounded-[10px] bg-[#F59E0B] text-[#090A0E] font-bold hover:bg-amber-400 transition-colors cursor-pointer"
+                                >
+                                    Start Mock
+                                </button>
+                            </motion.div>
+                        )}
 
-                                    const IconComponent = isSpeak ? MicIcon : isWrite ? PenIcon : isRead ? BookOpenIcon : HeadphonesIcon;
-                                    const iconBg = isSpeak ? 'bg-purple-500/10 border-purple-500/20 text-[#A855F7]'
-                                        : isWrite ? 'bg-emerald-500/10 border-emerald-500/20 text-[#10B981]'
-                                        : isRead ? 'bg-blue-500/10 border-blue-500/20 text-[#3B82F6]'
-                                        : 'bg-orange-500/10 border-orange-500/20 text-[#F97316]';
+                        {/* 2. 4-Card Top Telemetry Bar */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                            {/* Overall Band */}
+                            <StudyGlassCard staggerIndex={0} className="p-4 flex flex-col justify-between">
+                                <div className="flex items-start justify-between gap-2 mb-3">
+                                    <p className="text-zinc-400 text-[13px] font-medium">Overall Band</p>
+                                    <StudySquircle tone="amber" size="sm">
+                                        <Target className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                </div>
+                                <div>
+                                    <p className="text-[26px] font-bold text-white leading-none mb-1.5 tabular-nums tracking-tight">
+                                        {metrics?.overall_band != null ? `Band ${metrics.overall_band}` : '—'}
+                                    </p>
+                                    <p className="text-zinc-500 text-[12px]">
+                                        {metrics?.overall_band != null ? 'Current Estimated Band' : 'Take a test to see your score'}
+                                    </p>
+                                </div>
+                            </StudyGlassCard>
 
-                                    return (
-                                        <div key={task.id || idx} className="rounded-2xl bg-[#15181E] border border-[#222732] p-4 flex items-center justify-between shadow-sm">
-                                            <div className="flex items-center gap-3">
-                                                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${iconBg}`}>
-                                                    <IconComponent className="w-5 h-5" />
+                            {/* Day Streak */}
+                            <StudyGlassCard staggerIndex={1} className="p-4 flex flex-col justify-between">
+                                <div className="flex items-start justify-between gap-2 mb-3">
+                                    <p className="text-zinc-400 text-[13px] font-medium">Day Streak</p>
+                                    <StudySquircle tone="amber" size="sm">
+                                        <Flame className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                </div>
+                                <div>
+                                    <p className="text-[26px] font-bold text-white leading-none mb-1.5 tabular-nums tracking-tight">
+                                        {metrics?.day_streak ?? 0}{' '}
+                                        <span className="text-[13px] font-normal text-zinc-400">days</span>
+                                    </p>
+                                    <p className="text-zinc-500 text-[12px]">
+                                        {metrics?.day_streak ? 'Keep the momentum going' : 'Start your streak today'}
+                                    </p>
+                                </div>
+                            </StudyGlassCard>
+
+                            {/* Practice Time */}
+                            <StudyGlassCard staggerIndex={2} className="p-4 flex flex-col justify-between">
+                                <div className="flex items-start justify-between gap-2 mb-2">
+                                    <div>
+                                        <p className="text-zinc-400 text-[13px] font-medium">Practice time</p>
+                                        <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Last 7 days</p>
+                                    </div>
+                                    <StudySquircle tone="emerald" size="sm">
+                                        <Clock className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                </div>
+                                <div>
+                                    <p className="text-[26px] font-bold text-white leading-none mb-2.5 tabular-nums tracking-tight">
+                                        {metrics?.practice_time_7d_min ?? 0}{' '}
+                                        <span className="text-[13px] font-normal text-zinc-400">min</span>
+                                    </p>
+                                    <div className="border-t border-white/[0.07] pt-2 flex items-center justify-between">
+                                        <span className="text-zinc-500 text-[11px]">Total tracked</span>
+                                        <span className="text-zinc-300 text-[11px] font-medium tabular-nums">
+                                            {metrics?.practice_time_total_min ?? 0} min
+                                        </span>
+                                    </div>
+                                </div>
+                            </StudyGlassCard>
+
+                            {/* Total Experience */}
+                            <StudyGlassCard staggerIndex={3} className="p-4 flex flex-col justify-between">
+                                <div className="flex items-start justify-between gap-2 mb-3">
+                                    <p className="text-zinc-400 text-[13px] font-medium">Total experience</p>
+                                    <StudySquircle tone="slate" size="sm">
+                                        <Zap className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                </div>
+                                <div>
+                                    <p className="text-[26px] font-bold text-white leading-none mb-1.5 tabular-nums tracking-tight">
+                                        {metrics?.total_xp ?? 0} <span className="text-[14px] font-semibold text-amber-400">XP</span>
+                                    </p>
+                                    <p className="text-zinc-500 text-[12px]">Every effort adds up</p>
+                                </div>
+                            </StudyGlassCard>
+                        </div>
+
+                        {/* 3. Video Walkthrough Tour Card */}
+                        <AnimatePresence>
+                            {!tourDismissed && (
+                                <motion.div
+                                    initial={{ opacity: 0, y: 10 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                                    transition={STUDY_SPRING}
+                                >
+                                    <StudyGlassCard className="p-5 flex flex-col sm:flex-row gap-5 relative">
+                                        <button
+                                            type="button"
+                                            onClick={handleDismissTour}
+                                            className="absolute top-4 right-4 text-zinc-400 hover:text-white p-1 rounded-[10px] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                                            title="Dismiss tour"
+                                        >
+                                            <X className="w-4 h-4" strokeWidth={1.75} />
+                                        </button>
+
+                                        {/* Video Thumbnail */}
+                                        <div
+                                            onClick={() => setIsTourModalOpen(true)}
+                                            className="w-full sm:w-[184px] shrink-0 cursor-pointer group"
+                                        >
+                                            <div className="study-glass-well relative rounded-[14px] overflow-hidden aspect-video">
+                                                <div className="absolute inset-0 bg-gradient-to-br from-amber-500/10 via-transparent to-slate-400/10" />
+                                                <div className="absolute inset-0 flex items-center justify-center">
+                                                    <div className="w-11 h-11 rounded-full bg-[#FAFAFA] text-[#090A0E] group-hover:scale-105 flex items-center justify-center transition-transform shadow-lg">
+                                                        <PlayCircle className="w-6 h-6" strokeWidth={1.75} />
+                                                    </div>
                                                 </div>
-                                                <div>
-                                                    <p className="text-[14px] font-semibold text-white">{task.title}</p>
-                                                    <p className="text-[12px] text-gray-400 flex items-center gap-1.5 capitalize">
-                                                        {task.module || 'IELTS'} · {task.estimated_minutes || 30} min
-                                                    </p>
+                                                <div className="absolute bottom-2 right-2 bg-black/75 border border-white/10 text-zinc-100 text-[10px] font-semibold px-2 py-0.5 rounded-[6px] tabular-nums">
+                                                    5:38
                                                 </div>
                                             </div>
-                                            {task.is_completed ? (
-                                                <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
-                                                    Completed ✓
-                                                </span>
-                                            ) : (
-                                                <button
-                                                    onClick={() => handleStartTask(task)}
-                                                    className="bg-[#1D1B26] hover:bg-[#252330] text-white text-[13px] font-semibold px-5 py-2.5 rounded-full transition-all flex items-center gap-2 border border-[#222732] cursor-pointer"
+                                        </div>
+
+                                        {/* Content */}
+                                        <div className="flex-1 flex flex-col justify-center pr-6">
+                                            <div className="inline-flex items-center gap-1.5 bg-amber-500/12 border border-amber-500/25 text-amber-300 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full w-fit mb-2.5">
+                                                <Compass className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                <span>NEW HERE?</span>
+                                            </div>
+                                            <h3 className="text-lg font-bold text-white mb-1">
+                                                Take the 5-minute IELTSly dashboard tour
+                                            </h3>
+                                            <p className="text-zinc-400 text-[13px] mb-4 leading-relaxed">
+                                                Learn the diagnostic test, content library, and every feature in one quick walkthrough.
+                                            </p>
+                                            <div className="flex items-center gap-4 flex-wrap">
+                                                <motion.button
+                                                    type="button"
+                                                    whileTap={{ scale: 0.97 }}
+                                                    transition={STUDY_SPRING}
+                                                    onClick={() => setIsTourModalOpen(true)}
+                                                    className="bg-[#FAFAFA] hover:bg-white text-[#090A0E] text-xs sm:text-sm font-semibold px-5 py-2.5 rounded-full transition-colors flex items-center gap-2 cursor-pointer shadow-sm"
                                                 >
-                                                    Start <span className="text-[#F59E0B]">⚡</span> +20 XP →
+                                                    <PlayCircle className="w-4 h-4" strokeWidth={1.75} />
+                                                    Watch the tour
+                                                </motion.button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onNavigate('free_content_library')}
+                                                    className="text-amber-400 hover:text-amber-300 text-xs sm:text-sm font-semibold hover:underline cursor-pointer transition-colors"
+                                                >
+                                                    See all 10 tutorials →
                                                 </button>
-                                            )}
+                                            </div>
+                                        </div>
+                                    </StudyGlassCard>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+
+                        {/* 4. Your Next Chapter Banner */}
+                        <StudyGlassCard staggerIndex={4} className="overflow-hidden relative">
+                            <div
+                                className="pointer-events-none absolute inset-0 opacity-70"
+                                style={{
+                                    background:
+                                        'radial-gradient(420px circle at 85% 35%, rgba(245, 158, 11, 0.10), transparent 68%)',
+                                }}
+                            />
+                            <div className="hidden sm:flex absolute right-6 top-1/2 -translate-y-1/2 items-center justify-center opacity-35 pointer-events-none">
+                                <div className="w-44 h-44 rounded-full border border-amber-500/20 flex items-center justify-center">
+                                    <div className="w-28 h-28 rounded-full border border-white/10 flex items-center justify-center bg-white/[0.02]">
+                                        <Sparkles className="w-10 h-10 text-amber-400" strokeWidth={1.5} />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="relative z-10 p-7 sm:p-8 max-w-lg">
+                                <p className="text-amber-400 text-[11px] font-bold tracking-widest uppercase mb-2.5">
+                                    YOUR NEXT CHAPTER
+                                </p>
+                                <h2 className="text-[28px] sm:text-[32px] font-extrabold text-white leading-tight mb-3 tracking-tight">
+                                    Big dreams.<br />Small daily steps.
+                                </h2>
+                                <p className="text-zinc-400 text-[13px] mb-5 leading-relaxed">
+                                    Your next band starts with today&apos;s practice. Let&apos;s make it count, together.
+                                </p>
+                                <motion.button
+                                    type="button"
+                                    whileHover={{ y: -1 }}
+                                    whileTap={{ scale: 0.97 }}
+                                    transition={STUDY_SPRING}
+                                    onClick={handleContinueLearning}
+                                    className="bg-[#FAFAFA] hover:bg-white text-[#090A0E] text-sm font-semibold px-6 py-2.5 rounded-full transition-colors shadow-sm inline-flex items-center gap-2 cursor-pointer"
+                                >
+                                    <span>Continue learning</span>
+                                    <ArrowRight className="w-4 h-4" strokeWidth={2} />
+                                </motion.button>
+                            </div>
+                        </StudyGlassCard>
+
+                        {/* 5. Practice Skills Grid */}
+                        <div>
+                            <div className="flex items-center justify-between mb-4">
+                                <div>
+                                    <h3 className="text-lg font-bold text-white tracking-tight">Make time for your skills</h3>
+                                    <p className="text-zinc-400 text-[13px]">Four skills. One step closer to your goal.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate('part_practice')}
+                                    className="text-amber-400 hover:text-amber-300 text-sm font-semibold hover:underline cursor-pointer transition-colors"
+                                >
+                                    All tests →
+                                </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                                {[
+                                    { key: 'reading_hub', module: 'reading', label: 'Reading', icon: BookOpen, tone: 'sky' as StudySquircleTone },
+                                    { key: 'listening_engine', module: 'listening', label: 'Listening', icon: Headphones, tone: 'amber' as StudySquircleTone },
+                                    { key: 'writing_lab', module: 'writing', label: 'Writing', icon: PenTool, tone: 'emerald' as StudySquircleTone },
+                                    { key: 'speaking_studio', module: 'speaking', label: 'Speaking', icon: Mic, tone: 'slate' as StudySquircleTone },
+                                ].map((skill, idx) => {
+                                    const Icon = skill.icon;
+                                    const score = metrics?.skills?.[skill.module as keyof typeof metrics.skills];
+                                    const scoreText = score != null ? `Band ${score}` : 'No score yet';
+
+                                    return (
+                                        <StudyGlassCard
+                                            key={skill.key}
+                                            interactive
+                                            staggerIndex={idx}
+                                            onClick={() => onNavigate(skill.key)}
+                                            className="p-4 flex flex-col justify-between"
+                                        >
+                                            <div>
+                                                <StudySquircle tone={skill.tone} size="md" className="mb-3.5">
+                                                    <Icon className="w-4 h-4" strokeWidth={1.75} />
+                                                </StudySquircle>
+                                                <h4 className="text-[14px] font-bold text-white mb-0.5">{skill.label}</h4>
+                                                <p className="text-[12px] text-zinc-400 mb-3 tabular-nums">{scoreText}</p>
+                                            </div>
+                                            <span className="text-[12px] font-semibold text-amber-400 inline-flex items-center gap-1 mt-auto">
+                                                Practice →
+                                            </span>
+                                        </StudyGlassCard>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        {/* 6. Today's Tasks */}
+                        <div>
+                            <div className="flex items-center justify-between mb-4">
+                                <div>
+                                    <h3 className="text-lg font-bold text-white tracking-tight">Today&apos;s Tasks</h3>
+                                    <p className="text-zinc-400 text-[13px] tabular-nums">
+                                        Your tasks for today ({completedTasksCount}/{totalTasksCount} completed)
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate('study_plan')}
+                                    className="text-amber-400 hover:text-amber-300 text-sm font-semibold hover:underline cursor-pointer transition-colors"
+                                >
+                                    View plan →
+                                </button>
+                            </div>
+
+                            {metrics?.todays_tasks && metrics.todays_tasks.length > 0 ? (
+                                <div className="space-y-3">
+                                    {metrics.todays_tasks.map((task: any, idx: number) => {
+                                        const mod = (task.module || '').toLowerCase();
+                                        const isSpeak = mod.includes('speak');
+                                        const isWrite = mod.includes('writ');
+                                        const isRead = mod.includes('read');
+
+                                        const IconComponent = isSpeak ? Mic : isWrite ? PenTool : isRead ? BookOpen : Headphones;
+                                        const tone: StudySquircleTone = isSpeak ? 'slate' : isWrite ? 'emerald' : isRead ? 'sky' : 'amber';
+
+                                        return (
+                                            <StudyGlassCard
+                                                key={task.id || idx}
+                                                staggerIndex={idx}
+                                                className="p-4 flex items-center justify-between gap-4"
+                                            >
+                                                <div className="flex items-center gap-3.5 min-w-0">
+                                                    <StudySquircle tone={tone} size="md">
+                                                        <IconComponent className="w-4 h-4" strokeWidth={1.75} />
+                                                    </StudySquircle>
+                                                    <div className="min-w-0">
+                                                        <p className="text-[14px] font-semibold text-white truncate">{task.title}</p>
+                                                        <p className="text-[12px] text-zinc-400 flex items-center gap-1.5 capitalize tabular-nums">
+                                                            {task.module || 'IELTS'} · {task.estimated_minutes || 30} min
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                {task.is_completed ? (
+                                                    <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
+                                                        <Check className="w-3.5 h-3.5" strokeWidth={2} />
+                                                        Completed
+                                                    </span>
+                                                ) : (
+                                                    <motion.button
+                                                        type="button"
+                                                        whileTap={{ scale: 0.96 }}
+                                                        transition={STUDY_SPRING}
+                                                        onClick={() => handleStartTask(task)}
+                                                        className="bg-[#FAFAFA] hover:bg-white text-[#090A0E] text-[12px] sm:text-[13px] font-semibold px-4 py-2 rounded-full transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                                    >
+                                                        <span>Start</span>
+                                                        <span className="text-amber-600 font-bold tabular-nums">+20 XP</span>
+                                                        <ArrowRight className="w-3.5 h-3.5" strokeWidth={2} />
+                                                    </motion.button>
+                                                )}
+                                            </StudyGlassCard>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                <StudyGlassCard className="p-6 text-center space-y-3">
+                                    <p className="text-zinc-300 text-sm font-medium">
+                                        All caught up! Check your Study Plan for upcoming missions.
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => onNavigate('study_plan')}
+                                        className="study-glass-well inline-flex items-center gap-2 px-5 py-2 rounded-[14px] text-amber-400 hover:text-amber-300 hover:border-amber-500/30 text-xs font-semibold transition-colors cursor-pointer"
+                                    >
+                                        Go to Study Plan →
+                                    </button>
+                                </StudyGlassCard>
+                            )}
+                        </div>
+
+                        {/* 7. Guidance from Mihu */}
+                        <StudyGlassCard className="p-5">
+                            <div className="flex items-center gap-3 mb-4">
+                                <StudySquircle tone="amber" size="md">
+                                    <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+                                </StudySquircle>
+                                <div>
+                                    <h3 className="text-[15px] font-bold text-white">A little guidance from Mihu</h3>
+                                    <p className="text-[11px] text-zinc-400">Personalized insights powered by AI</p>
+                                </div>
+                            </div>
+
+                            <div className="study-glass-well rounded-[14px] p-4 space-y-2 mb-4">
+                                <p className="text-[14px] font-semibold text-white">
+                                    {metrics?.mihu_guidance?.headline || 'Keep practicing consistently across all four skills'}
+                                </p>
+                                <p className="text-[13px] text-zinc-400 leading-relaxed">
+                                    {metrics?.mihu_guidance?.body || 'Complete your diagnostic test or first mock test to unlock personalized AI recommendations.'}
+                                </p>
+                                <p className="text-[12px] text-amber-400/90 font-medium">
+                                    Among the top 19% of learners globally
+                                </p>
+                            </div>
+
+                            <div className="flex items-center justify-between pt-1">
+                                <p className="text-[11px] text-zinc-500">Insights updated daily based on your performance</p>
+                                <button
+                                    type="button"
+                                    onClick={handleAskMihu}
+                                    className="text-amber-400 hover:text-amber-300 text-[13px] font-semibold hover:underline cursor-pointer transition-colors"
+                                >
+                                    Ask Mihu →
+                                </button>
+                            </div>
+                        </StudyGlassCard>
+
+                        {/* 8. Suggest a Feature */}
+                        <StudyGlassCard className="p-5">
+                            <div className="mb-4">
+                                <h3 className="text-base font-bold text-white">Suggest a feature</h3>
+                                <p className="text-zinc-400 text-[13px]">Share ideas and see what others are asking for</p>
+                            </div>
+
+                            <div className="space-y-2 mb-4">
+                                {features.map((f) => (
+                                    <div
+                                        key={f.id}
+                                        className="study-glass-well flex items-center justify-between rounded-[14px] px-4 py-3"
+                                    >
+                                        <p className="text-[13px] text-zinc-200 flex-1 mr-3">{f.text}</p>
+                                        <motion.button
+                                            type="button"
+                                            whileTap={{ scale: 0.94 }}
+                                            transition={STUDY_SPRING}
+                                            onClick={() => handleToggleUpvote(f.id)}
+                                            className={`flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-[11px] transition-colors cursor-pointer tabular-nums ${
+                                                f.userUpvoted
+                                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
+                                                    : 'text-zinc-400 hover:text-white bg-white/[0.04] border border-white/[0.07]'
+                                            }`}
+                                        >
+                                            <Users className="w-3 h-3" strokeWidth={1.75} />
+                                            <span>{f.count} interested</span>
+                                        </motion.button>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="flex items-center gap-4">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsFeatureModalOpen(true)}
+                                    className="study-glass-well hover:border-white/20 text-[13px] font-semibold text-zinc-200 hover:text-white px-4 py-2 rounded-[12px] transition-colors cursor-pointer"
+                                >
+                                    + Suggest a feature
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => onNavigate('feedback')}
+                                    className="text-amber-400 hover:text-amber-300 text-[13px] font-semibold hover:underline cursor-pointer transition-colors"
+                                >
+                                    See all →
+                                </button>
+                            </div>
+                        </StudyGlassCard>
+
+                    </div>
+
+                    {/* ═══════════════════════════════════════════
+                        RIGHT COLUMN: Progress & Consistency Sidebar (lg:col-span-4)
+                    ═══════════════════════════════════════════ */}
+                    <div className="lg:col-span-4 space-y-6 lg:overflow-y-auto lg:max-h-[calc(100vh-128px)] lg:pl-1 study-scrollbar">
+
+                        {/* "Your progress" Frosted Card with Spring-Animated Skill Bars */}
+                        <StudyGlassCard staggerIndex={1} className="p-5">
+                            <div className="mb-4">
+                                <h3 className="text-[15px] font-bold text-white">Your progress</h3>
+                                <p className="text-[11px] text-zinc-400">Small steps. Measurable progress.</p>
+                            </div>
+
+                            {/* Donut Chart */}
+                            <div className="study-glass-well rounded-[14px] p-3.5 flex items-center gap-4 mb-5">
+                                <div className="relative w-20 h-20 shrink-0">
+                                    <svg className="w-20 h-20 -rotate-90" viewBox="0 0 80 80">
+                                        <circle cx="40" cy="40" r="34" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="6" />
+                                        <motion.circle
+                                            cx="40"
+                                            cy="40"
+                                            r="34"
+                                            fill="none"
+                                            stroke="#F59E0B"
+                                            strokeWidth="6"
+                                            strokeDasharray={donutCircumference}
+                                            initial={{ strokeDashoffset: donutCircumference }}
+                                            animate={{ strokeDashoffset: donutOffset }}
+                                            transition={{ type: 'spring', stiffness: 120, damping: 22 }}
+                                            strokeLinecap="round"
+                                        />
+                                    </svg>
+                                    <div className="absolute inset-0 flex flex-col items-center justify-center">
+                                        <span className="text-[18px] font-bold text-white leading-none tabular-nums">
+                                            {overallBandVal != null ? overallBandVal : '—'}
+                                        </span>
+                                        <span className="text-[9px] text-zinc-400 mt-0.5 tabular-nums">out of 9.0</span>
+                                    </div>
+                                </div>
+                                <div>
+                                    <p className="text-[13px] font-semibold text-zinc-200">Overall Band</p>
+                                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                                        {overallBandVal != null ? 'Current Estimated Band' : 'Take a test to see your band score'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* Spring-Animated Skill Breakdown Bars */}
+                            <div className="space-y-3.5">
+                                {skillBreakdownRows.map((skill, idx) => {
+                                    const Icon = skill.icon;
+                                    const val = metrics?.skills?.[skill.key];
+                                    const pct = val != null ? Math.min(100, Math.max(8, (val / 9) * 100)) : 0;
+                                    return (
+                                        <div key={skill.key} className="space-y-1.5">
+                                            <div className="flex items-center justify-between">
+                                                <div className="flex items-center gap-2.5">
+                                                    <StudySquircle tone={skill.tone} size="sm" className="w-7 h-7 rounded-[9px]">
+                                                        <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                                    </StudySquircle>
+                                                    <span className="text-[13px] text-zinc-200 font-medium">{skill.label}</span>
+                                                </div>
+                                                <span className="text-[13px] text-white font-semibold tabular-nums">
+                                                    {val != null ? `Band ${val}` : '—'}
+                                                </span>
+                                            </div>
+                                            <div className="study-glass-well h-1.5 rounded-full overflow-hidden">
+                                                <motion.div
+                                                    className={`h-full rounded-full ${skill.barClass}`}
+                                                    initial={{ width: 0 }}
+                                                    animate={{ width: `${pct}%` }}
+                                                    transition={{ ...STUDY_SPRING, delay: 0.08 + idx * 0.05 }}
+                                                />
+                                            </div>
                                         </div>
                                     );
                                 })}
                             </div>
-                        ) : (
-                            <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-6 text-center space-y-3">
-                                <p className="text-gray-300 text-sm font-medium">All caught up! Check your Study Plan for upcoming missions.</p>
-                                <button
-                                    onClick={() => onNavigate('study_plan')}
-                                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#1A1D24] hover:bg-[#222732] border border-[#2A2E3B] text-rose-400 hover:text-rose-300 text-xs font-semibold transition-all"
+
+                            {/* Footer Stats */}
+                            <div className="grid grid-cols-2 gap-3 mt-5 pt-4 border-t border-white/[0.07]">
+                                <div className="study-glass-well rounded-[12px] p-3">
+                                    <p className="text-[20px] font-bold text-white leading-none tabular-nums">
+                                        {metrics?.questions_answered ?? 0}
+                                    </p>
+                                    <p className="text-[11px] text-zinc-400 mt-1">Questions answered</p>
+                                </div>
+                                <div className="study-glass-well rounded-[12px] p-3">
+                                    <p className="text-[20px] font-bold text-white leading-none tabular-nums">
+                                        {metrics?.accuracy_rate != null ? `${metrics.accuracy_rate}%` : '—'}
+                                    </p>
+                                    <p className="text-[11px] text-zinc-400 mt-1">Accuracy rate</p>
+                                </div>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={() => onNavigate('my_reports')}
+                                className="text-amber-400 hover:text-amber-300 text-[13px] font-semibold hover:underline mt-4 block cursor-pointer transition-colors"
+                            >
+                                Explore your reports →
+                            </button>
+                        </StudyGlassCard>
+
+                        {/* "Your consistency" CARD */}
+                        <StudyGlassCard staggerIndex={2} className="p-5">
+                            <div className="mb-4">
+                                <h3 className="text-[15px] font-bold text-white">Your consistency</h3>
+                                <p className="text-[11px] text-zinc-400">Your last 14 days of practice.</p>
+                            </div>
+
+                            {/* 7x2 Grid */}
+                            <div className="grid grid-cols-7 gap-2 mb-4">
+                                {consistencyDays.map((item, i) => {
+                                    let styleClass = 'study-glass-well text-zinc-500';
+                                    if (item.status === 'completed') {
+                                        styleClass = 'bg-emerald-500/18 text-emerald-300 border border-emerald-500/40';
+                                    } else if (item.status === 'partial') {
+                                        styleClass = 'bg-amber-500/20 text-amber-300 border border-amber-500/40';
+                                    } else if (item.status === 'missed') {
+                                        styleClass = 'bg-rose-500/12 text-rose-300/90 border border-rose-500/25';
+                                    }
+
+                                    const todayClass = item.is_today
+                                        ? 'ring-2 ring-amber-400/80 border-amber-400 text-white font-bold'
+                                        : '';
+
+                                    return (
+                                        <div
+                                            key={i}
+                                            title={`${item.date || 'Day ' + item.day_number}: ${item.status}`}
+                                            className={`aspect-square rounded-[10px] flex items-center justify-center text-[12px] font-medium tabular-nums transition-all ${styleClass} ${todayClass}`}
+                                        >
+                                            {item.day_number}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            {/* Legend */}
+                            <div className="flex items-center gap-3 text-[10px] text-zinc-400 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                    <div className="w-2 h-2 rounded-full bg-emerald-400" />
+                                    <span>Completed</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <div className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                                    <span>Partial</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <div className="w-2 h-2 rounded-full bg-rose-400" />
+                                    <span>Missed</span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <div className="w-2 h-2 rounded-full bg-zinc-600" />
+                                    <span>No activity</span>
+                                </div>
+                            </div>
+                        </StudyGlassCard>
+
+                        {/* Diagnostic Test CTA Card */}
+                        <StudyGlassCard staggerIndex={3} className="p-5 relative overflow-hidden">
+                            <div
+                                className="pointer-events-none absolute inset-0"
+                                style={{
+                                    background:
+                                        'radial-gradient(240px circle at 10% 0%, rgba(245, 158, 11, 0.10), transparent 70%)',
+                                }}
+                            />
+                            <div className="relative z-10">
+                                <div className="flex items-center gap-3 mb-3">
+                                    <StudySquircle tone="amber" size="md">
+                                        <Target className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                    <div>
+                                        <h4 className="text-[14px] font-bold text-white">Diagnostic Test</h4>
+                                        <p className="text-[11px] text-zinc-400">10-min comprehensive audit</p>
+                                    </div>
+                                </div>
+                                <p className="text-[12px] text-zinc-300 mb-4 leading-relaxed">
+                                    Pinpoint your exact IELTS band score across Reading, Listening, Writing, and Speaking in 10 minutes.
+                                </p>
+                                <motion.button
+                                    type="button"
+                                    whileTap={{ scale: 0.97 }}
+                                    transition={STUDY_SPRING}
+                                    onClick={() => setIsDiagnosticModalOpen(true)}
+                                    className="w-full py-2.5 rounded-[14px] bg-[#FAFAFA] hover:bg-white text-[#090A0E] text-[13px] font-semibold transition-colors shadow-sm cursor-pointer"
                                 >
-                                    Go to Study Plan →
-                                </button>
+                                    Take Diagnostic Test →
+                                </motion.button>
                             </div>
-                        )}
-                    </div>
+                        </StudyGlassCard>
 
-                    {/* 7. Guidance from Mihu */}
-                    <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-5 shadow-sm">
-                        <div className="flex items-center gap-3 mb-4">
-                            <div className="w-10 h-10 rounded-full bg-[#2C1517] border border-rose-500/20 flex items-center justify-center shrink-0">
-                                <span className="text-lg">🐦</span>
-                            </div>
-                            <div>
-                                <h3 className="text-[15px] font-bold text-white">A little guidance from Mihu</h3>
-                                <p className="text-[11px] text-gray-400">Personalized insights powered by AI</p>
-                            </div>
-                        </div>
-
-                        <div className="space-y-2.5 mb-4">
-                            <p className="text-[15px] font-bold text-white">
-                                {metrics?.mihu_guidance?.headline || 'Keep practicing consistently across all four skills'}
-                            </p>
-                            <p className="text-[13px] text-gray-400">
-                                {metrics?.mihu_guidance?.body || 'Complete your diagnostic test or first mock test to unlock personalized AI recommendations.'}
-                            </p>
-                            <p className="text-[13px] text-gray-400">Among the top 19% of learners globally</p>
-                        </div>
-
-                        <div className="flex items-center justify-between pt-3 border-t border-[#222732]">
-                            <p className="text-[11px] text-gray-500">Insights updated daily based on your performance</p>
-                            <button
-                                onClick={handleAskMihu}
-                                className="text-[#FF4D4D] text-[13px] font-semibold hover:underline cursor-pointer"
-                            >
-                                Ask Mihu →
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* 8. Suggest a Feature */}
-                    <div>
-                        <div className="mb-4">
-                            <h3 className="text-lg font-bold text-white">Suggest a feature</h3>
-                            <p className="text-gray-400 text-[13px]">Share ideas and see what others are asking for</p>
-                        </div>
-
-                        <div className="space-y-2 mb-4">
-                            {features.map((f) => (
-                                <div key={f.id} className="flex items-center justify-between bg-[#15181E] border border-[#222732] rounded-xl px-4 py-3">
-                                    <p className="text-[13px] text-gray-300 flex-1 mr-3">{f.text}</p>
-                                    <button
-                                        onClick={() => handleToggleUpvote(f.id)}
-                                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer ${
-                                            f.userUpvoted
-                                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold'
-                                                : 'text-gray-500 hover:text-gray-300 bg-[#1A1D24] border border-[#222732]'
-                                        }`}
-                                    >
-                                        <span>👥</span> {f.count} interested
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-
-                        <div className="flex items-center gap-4">
-                            <button
-                                onClick={() => setIsFeatureModalOpen(true)}
-                                className="text-[13px] font-semibold text-gray-300 bg-[#1A1D24] border border-[#222732] hover:text-white px-4 py-2 rounded-lg transition-colors cursor-pointer"
-                            >
-                                + Suggest a feature
-                            </button>
-                            <button
-                                onClick={() => onNavigate('feedback')}
-                                className="text-[#FF4D4D] text-[13px] font-semibold hover:underline cursor-pointer"
-                            >
-                                See all →
-                            </button>
-                        </div>
                     </div>
 
                 </div>
-
-                {/* ═══════════════════════════════════════════
-                    RIGHT COLUMN: Progress & Consistency Sidebar (lg:col-span-4)
-                ═══════════════════════════════════════════ */}
-                <div className="lg:col-span-4 space-y-6 overflow-y-auto max-h-[calc(100vh-120px)] pl-2 custom-scrollbar">
-
-                    {/* 5. "Your progress" CARD */}
-                    <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-5 shadow-sm">
-                        <div className="mb-4">
-                            <h3 className="text-[15px] font-bold text-white">Your progress</h3>
-                            <p className="text-[11px] text-gray-400">Small steps. Measurable progress.</p>
-                        </div>
-
-                        {/* Donut Chart */}
-                        <div className="flex items-center gap-4 mb-5">
-                            <div className="relative w-20 h-20 shrink-0">
-                                <svg className="w-20 h-20 -rotate-90" viewBox="0 0 80 80">
-                                    <circle cx="40" cy="40" r="34" fill="none" stroke="#1E2026" strokeWidth="6" />
-                                    <circle
-                                        cx="40"
-                                        cy="40"
-                                        r="34"
-                                        fill="none"
-                                        stroke="#FF4D4D"
-                                        strokeWidth="6"
-                                        strokeDasharray={donutCircumference}
-                                        strokeDashoffset={donutOffset}
-                                        strokeLinecap="round"
-                                        className="transition-all duration-700 ease-out"
-                                    />
-                                </svg>
-                                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                                    <span className="text-[18px] font-bold text-white leading-none">
-                                        {overallBandVal != null ? overallBandVal : '—'}
-                                    </span>
-                                    <span className="text-[9px] text-gray-500 mt-0.5">out of 9.0</span>
-                                </div>
-                            </div>
-                            <div>
-                                <p className="text-[13px] font-medium text-gray-300">Overall Band</p>
-                                <p className="text-[11px] text-gray-500">
-                                    {overallBandVal != null ? 'Current Estimated Band' : 'Take a test to see your band score'}
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* Skill Breakdown */}
-                        <div className="space-y-0">
-                            {[
-                                { icon: '📖', label: 'Reading', value: metrics?.skills?.reading != null ? `Band ${metrics.skills.reading}` : '—' },
-                                { icon: '🎧', label: 'Listening', value: metrics?.skills?.listening != null ? `Band ${metrics.skills.listening}` : '—' },
-                                { icon: '✍️', label: 'Writing', value: metrics?.skills?.writing != null ? `Band ${metrics.skills.writing}` : '—' },
-                                { icon: '🎙️', label: 'Speaking', value: metrics?.skills?.speaking != null ? `Band ${metrics.skills.speaking}` : '—' },
-                            ].map((skill, i) => (
-                                <div key={i} className="flex items-center justify-between py-2.5 border-b border-[#222732] last:border-b-0">
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-[14px]">{skill.icon}</span>
-                                        <span className="text-[13px] text-gray-300">{skill.label}</span>
-                                    </div>
-                                    <span className="text-[13px] text-white font-medium">{skill.value}</span>
-                                </div>
-                            ))}
-                        </div>
-
-                        {/* Footer Stats */}
-                        <div className="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-[#222732]">
-                            <div>
-                                <p className="text-[20px] font-bold text-white leading-none">{metrics?.questions_answered ?? 0}</p>
-                                <p className="text-[11px] text-gray-500 mt-1">Questions answered</p>
-                            </div>
-                            <div>
-                                <p className="text-[20px] font-bold text-white leading-none">
-                                    {metrics?.accuracy_rate != null ? `${metrics.accuracy_rate}%` : '—'}
-                                </p>
-                                <p className="text-[11px] text-gray-500 mt-1">Accuracy rate</p>
-                            </div>
-                        </div>
-
-                        <button
-                            onClick={() => onNavigate('my_reports')}
-                            className="text-[#FF4D4D] text-[13px] font-semibold hover:underline mt-4 block cursor-pointer"
-                        >
-                            Explore your reports →
-                        </button>
-                    </div>
-
-                    {/* 6. "Your consistency" CARD */}
-                    <div className="rounded-2xl bg-[#15181E] border border-[#222732] p-5 shadow-sm">
-                        <div className="mb-4">
-                            <h3 className="text-[15px] font-bold text-white">Your consistency</h3>
-                            <p className="text-[11px] text-gray-400">Your last 14 days of practice.</p>
-                        </div>
-
-                        {/* 7x2 Grid */}
-                        <div className="grid grid-cols-7 gap-2 mb-4">
-                            {consistencyDays.map((item, i) => {
-                                let styleClass = 'bg-[#121316] text-gray-500 border border-transparent';
-                                if (item.status === 'completed') {
-                                    styleClass = 'bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/50';
-                                } else if (item.status === 'partial') {
-                                    styleClass = 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50';
-                                } else if (item.status === 'missed') {
-                                    styleClass = 'bg-[#E11D48]/15 text-[#E11D48] border border-[#E11D48]/30';
-                                }
-
-                                const todayClass = item.is_today ? 'ring-2 ring-rose-500 border-rose-500 text-white font-bold' : '';
-
-                                return (
-                                    <div
-                                        key={i}
-                                        title={`${item.date || 'Day ' + item.day_number}: ${item.status}`}
-                                        className={`aspect-square rounded-lg flex items-center justify-center text-[12px] font-medium transition-all ${styleClass} ${todayClass}`}
-                                    >
-                                        {item.day_number}
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        {/* Legend */}
-                        <div className="flex items-center gap-3 text-[10px] text-gray-500 flex-wrap">
-                            <div className="flex items-center gap-1">
-                                <div className="w-2 h-2 rounded-full bg-[#10B981]"></div>
-                                <span>Completed</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <div className="w-2 h-2 rounded-full bg-[#F59E0B]"></div>
-                                <span>Partial</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <div className="w-2 h-2 rounded-full bg-[#E11D48]"></div>
-                                <span>Missed</span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                                <div className="w-2 h-2 rounded-full bg-[#3A3D47]"></div>
-                                <span>No activity</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* 7. Diagnostic Test CTA Card */}
-                    <div className="rounded-2xl bg-gradient-to-br from-[#1C1518] to-[#15181E] border border-[#3A1F25] p-5 shadow-sm">
-                        <div className="flex items-center gap-3 mb-3">
-                            <div className="w-9 h-9 rounded-xl bg-[#E11D48]/15 border border-[#E11D48]/30 flex items-center justify-center">
-                                <span className="text-base">🎯</span>
-                            </div>
-                            <div>
-                                <h4 className="text-[14px] font-bold text-white">Diagnostic Test</h4>
-                                <p className="text-[11px] text-gray-400">10-min comprehensive audit</p>
-                            </div>
-                        </div>
-                        <p className="text-[12px] text-gray-300 mb-4">
-                            Pinpoint your exact IELTS band score across Reading, Listening, Writing, and Speaking in 10 minutes.
-                        </p>
-                        <button
-                            onClick={() => setIsDiagnosticModalOpen(true)}
-                            className="w-full py-2.5 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-[13px] font-semibold transition-all shadow-sm cursor-pointer"
-                        >
-                            Take Diagnostic Test →
-                        </button>
-                    </div>
-
-                </div>
-
             </div>
 
             {/* ═══════════════════════════════════════════
@@ -880,120 +1050,155 @@ export const Overview: React.FC<OverviewProps> = ({ userEmail, onNavigate }) => 
             ═══════════════════════════════════════════ */}
 
             {/* 1. Walkthrough Tour Modal */}
-            {isTourModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-                    <div className="relative w-full max-w-3xl bg-[#15181E] border border-[#2A2E3B] rounded-2xl overflow-hidden shadow-2xl">
-                        <div className="flex items-center justify-between px-5 py-4 border-b border-[#222732]">
-                            <div className="flex items-center gap-2">
-                                <span className="text-rose-500">🧭</span>
-                                <h3 className="text-base font-bold text-white">5-Minute IELTSly Dashboard Tour</h3>
+            <AnimatePresence>
+                {isTourModalOpen && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090A0E]/80 backdrop-blur-md"
+                        onClick={() => setIsTourModalOpen(false)}
+                    >
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                            transition={STUDY_SPRING}
+                            onClick={(e) => e.stopPropagation()}
+                            className="study-glass-floating relative w-full max-w-3xl rounded-[22px] overflow-hidden"
+                        >
+                            <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08]">
+                                <div className="flex items-center gap-2.5">
+                                    <StudySquircle tone="amber" size="sm">
+                                        <Compass className="w-4 h-4" strokeWidth={1.75} />
+                                    </StudySquircle>
+                                    <h3 className="text-base font-bold text-white">5-Minute IELTSly Dashboard Tour</h3>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsTourModalOpen(false)}
+                                    className="text-zinc-400 hover:text-white p-1.5 rounded-[10px] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                                >
+                                    <X className="w-5 h-5" strokeWidth={1.75} />
+                                </button>
                             </div>
-                            <button
-                                onClick={() => setIsTourModalOpen(false)}
-                                className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-[#222732] transition-colors"
-                            >
-                                <XIcon className="w-5 h-5" />
-                            </button>
-                        </div>
-                        <div className="aspect-video w-full bg-black">
-                            <iframe
-                                className="w-full h-full"
-                                src="https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1"
-                                title="IELTSly Dashboard Tour"
-                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                allowFullScreen
-                            />
-                        </div>
-                        <div className="p-4 bg-[#12141A] flex items-center justify-between">
-                            <p className="text-xs text-gray-400">Master the diagnostic test, content library, and study plan tools in 5 minutes.</p>
-                            <button
-                                onClick={() => setIsTourModalOpen(false)}
-                                className="px-4 py-1.5 rounded-lg bg-[#222732] hover:bg-[#2A2E3B] text-xs font-semibold text-white transition-colors"
-                            >
-                                Close Tour
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
+                            <div className="aspect-video w-full bg-black">
+                                <iframe
+                                    className="w-full h-full"
+                                    src="https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1"
+                                    title="IELTSly Dashboard Tour"
+                                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                    allowFullScreen
+                                />
+                            </div>
+                            <div className="p-4 bg-black/30 flex items-center justify-between">
+                                <p className="text-xs text-zinc-400">
+                                    Master the diagnostic test, content library, and study plan tools in 5 minutes.
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsTourModalOpen(false)}
+                                    className="px-4 py-1.5 rounded-[10px] bg-[#FAFAFA] hover:bg-white text-xs font-semibold text-[#090A0E] transition-colors cursor-pointer"
+                                >
+                                    Close Tour
+                                </button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
 
             {/* 2. Suggest a Feature Modal */}
-            {isFeatureModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-                    <div className="relative w-full max-w-md bg-[#15181E] border border-[#2A2E3B] rounded-2xl overflow-hidden shadow-2xl p-6">
-                        <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-lg font-bold text-white">Suggest a Feature</h3>
-                            <button
-                                onClick={() => setIsFeatureModalOpen(false)}
-                                className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-[#222732] transition-colors"
-                            >
-                                <XIcon className="w-5 h-5" />
-                            </button>
-                        </div>
-                        <form onSubmit={handleAddFeature} className="space-y-4">
-                            <div>
-                                <label className="block text-xs font-semibold text-gray-300 mb-1">Feature Title</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={newFeatureTitle}
-                                    onChange={(e) => setNewFeatureTitle(e.target.value)}
-                                    placeholder="e.g. Band 8+ Vocabulary Flashcard Deck"
-                                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0D0F12] border border-[#222732] text-sm text-white placeholder-gray-500 focus:outline-none focus:border-rose-500"
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-semibold text-gray-300 mb-1">Details & Rationale (Optional)</label>
-                                <textarea
-                                    rows={3}
-                                    value={newFeatureDesc}
-                                    onChange={(e) => setNewFeatureDesc(e.target.value)}
-                                    placeholder="Explain how this feature will help your IELTS preparation..."
-                                    className="w-full px-3.5 py-2 rounded-xl bg-[#0D0F12] border border-[#222732] text-sm text-white placeholder-gray-500 focus:outline-none focus:border-rose-500 resize-none"
-                                />
-                            </div>
-                            <div className="flex items-center justify-end gap-3 pt-2">
+            <AnimatePresence>
+                {isFeatureModalOpen && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#090A0E]/80 backdrop-blur-md"
+                        onClick={() => setIsFeatureModalOpen(false)}
+                    >
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                            transition={STUDY_SPRING}
+                            onClick={(e) => e.stopPropagation()}
+                            className="study-glass-floating relative w-full max-w-md rounded-[22px] overflow-hidden p-6"
+                        >
+                            <div className="flex items-center justify-between mb-4">
+                                <h3 className="text-lg font-bold text-white">Suggest a Feature</h3>
                                 <button
                                     type="button"
                                     onClick={() => setIsFeatureModalOpen(false)}
-                                    className="px-4 py-2 rounded-xl bg-[#1A1D24] text-xs font-semibold text-gray-300 hover:text-white transition-colors"
+                                    className="text-zinc-400 hover:text-white p-1.5 rounded-[10px] hover:bg-white/[0.06] transition-colors cursor-pointer"
                                 >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="px-5 py-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-xs font-semibold text-white transition-colors shadow-sm"
-                                >
-                                    Submit Idea
+                                    <X className="w-5 h-5" strokeWidth={1.75} />
                                 </button>
                             </div>
-                        </form>
-                    </div>
-                </div>
-            )}
+                            <form onSubmit={handleAddFeature} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Feature Title</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={newFeatureTitle}
+                                        onChange={(e) => setNewFeatureTitle(e.target.value)}
+                                        placeholder="e.g. Band 8+ Vocabulary Flashcard Deck"
+                                        className="study-glass-well w-full px-3.5 py-2.5 rounded-[14px] text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/50"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Details &amp; Rationale (Optional)</label>
+                                    <textarea
+                                        rows={3}
+                                        value={newFeatureDesc}
+                                        onChange={(e) => setNewFeatureDesc(e.target.value)}
+                                        placeholder="Explain how this feature will help your IELTS preparation..."
+                                        className="study-glass-well w-full px-3.5 py-2.5 rounded-[14px] text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/50 resize-none"
+                                    />
+                                </div>
+                                <div className="flex items-center justify-end gap-3 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsFeatureModalOpen(false)}
+                                        className="study-glass-well px-4 py-2 rounded-[12px] text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="px-5 py-2 rounded-[12px] bg-[#FAFAFA] hover:bg-white text-xs font-semibold text-[#090A0E] transition-colors shadow-sm cursor-pointer"
+                                    >
+                                        Submit Idea
+                                    </button>
+                                </div>
+                            </form>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
 
             {/* 3. Take Diagnostic Test Wizard Modal */}
-            {isDiagnosticModalOpen && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in overflow-y-auto">
-                    <div className="relative w-full max-w-2xl my-8">
-                        <StudyPlanOnboardingWizard
-                            onPlanCreated={() => {
-                                setIsDiagnosticModalOpen(false);
-                                loadMetrics();
-                            }}
-                            onCancel={() => setIsDiagnosticModalOpen(false)}
-                            initialValues={{
-                                current_band: metrics?.overall_band || 6.0,
-                                target_band: 7.5,
-                                duration_weeks: 4,
-                                daily_minutes: 45,
-                                exam_type: 'academic',
-                                weak_areas: metrics?.mihu_guidance?.weak_module ? [metrics.mihu_guidance.weak_module] : ['Writing', 'Speaking']
-                            }}
-                        />
-                    </div>
-                </div>
-            )}
+            <AnimatePresence>
+                {isDiagnosticModalOpen && (
+                    <StudyPlanOnboardingWizard
+                        onPlanCreated={() => {
+                            setIsDiagnosticModalOpen(false);
+                            loadMetrics();
+                        }}
+                        onCancel={() => setIsDiagnosticModalOpen(false)}
+                        initialValues={{
+                            current_band: metrics?.overall_band || 6.0,
+                            target_band: 7.5,
+                            duration_weeks: 4,
+                            daily_minutes: 45,
+                            exam_type: 'academic',
+                            weak_areas: metrics?.mihu_guidance?.weak_module ? [metrics.mihu_guidance.weak_module] : ['Writing', 'Speaking']
+                        }}
+                    />
+                )}
+            </AnimatePresence>
 
         </div>
     );

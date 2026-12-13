@@ -1,0 +1,284 @@
+/* iOS 26 Liquid Glass Design System — Enterprise Consoles (/superadmin & /org-space) */
+
+.lg-canvas {
+  background-color: #090A0E;
+  color: #F4F4F5;
+  position: relative;
+}
+
+/* Subtle ambient light field (warm amber + cool slate) */
+.lg-ambient-field {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.lg-ambient-orb-amber {
+  position: absolute;
+  top: -14%;
+  left: 12%;
+  width: 58vw;
+  height: 48vh;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.04) 0%, rgba(245, 158, 11, 0) 70%);
+  filter: blur(120px);
+  transform: translateZ(0);
+}
+
+.lg-ambient-orb-slate {
+  position: absolute;
+  bottom: -18%;
+  right: 8%;
+  width: 54vw;
+  height: 52vh;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(120, 145, 210, 0.035) 0%, rgba(120, 145, 210, 0) 72%);
+  filter: blur(120px);
+  transform: translateZ(0);
+}
+
+/* Tier 1 — Floating Liquid Glass (sidebars, headers, popovers, modals) */
+.lg-tier-1 {
+  background: linear-gradient(180deg, rgba(26, 29, 37, 0.78) 0%, rgba(14, 16, 22, 0.72) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 24px 48px -18px rgba(0, 0, 0, 0.78);
+}
+
+.lg-sidebar {
+  background: linear-gradient(180deg, rgba(26, 29, 37, 0.78) 0%, rgba(14, 16, 22, 0.72) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    16px 0 40px -24px rgba(0, 0, 0, 0.7);
+}
+
+.lg-sheet {
+  background: linear-gradient(180deg, rgba(26, 29, 37, 0.84) 0%, rgba(14, 16, 22, 0.80) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 24px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 32px 64px -20px rgba(0, 0, 0, 0.88);
+}
+
+.lg-popover {
+  background: linear-gradient(180deg, rgba(26, 29, 37, 0.88) 0%, rgba(14, 16, 22, 0.84) 100%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 24px 48px -14px rgba(0, 0, 0, 0.85);
+}
+
+/* Tier 2 — Concentric Content Cards (NEVER nest backdrop-filter here) */
+.lg-card {
+  position: relative;
+  background: rgba(19, 21, 27, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 22px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 18px 36px -22px rgba(0, 0, 0, 0.78);
+  transition: border-color 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lg-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  background: radial-gradient(
+    420px circle at var(--gx, 50%) var(--gy, 20%),
+    rgba(255, 255, 255, 0.07),
+    rgba(245, 158, 11, 0.025) 38%,
+    transparent 68%
+  );
+}
+
+.lg-card:hover::after {
+  opacity: 1;
+}
+
+.lg-card-interactive:hover {
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.lg-card-inner {
+  background: rgba(12, 14, 19, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Tier 3 — Recessed Tactile Wells */
+.lg-well {
+  background: rgba(8, 10, 14, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
+}
+
+.lg-input {
+  background: rgba(8, 10, 14, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
+  color: #F4F4F5;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.lg-input::placeholder {
+  color: #71717A;
+}
+
+.lg-input:focus {
+  outline: none;
+  border-color: rgba(245, 158, 11, 0.48);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.65),
+    0 0 0 3px rgba(245, 158, 11, 0.12);
+}
+
+.lg-track {
+  background: rgba(8, 10, 14, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+
+/* Tinted iOS Squircle Icons */
+.lg-squircle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  position: relative;
+  flex-shrink: 0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 14px -6px rgba(0, 0, 0, 0.7);
+}
+
+.lg-squircle-amber {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.24) 0%, rgba(245, 158, 11, 0.10) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #FBBF24;
+}
+
+.lg-squircle-neutral {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #E4E4E7;
+}
+
+.lg-squircle-emerald {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.22) 0%, rgba(16, 185, 129, 0.09) 100%);
+  border: 1px solid rgba(16, 185, 129, 0.30);
+  color: #34D399;
+}
+
+.lg-squircle-crimson {
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.22) 0%, rgba(244, 63, 94, 0.09) 100%);
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  color: #FB7185;
+}
+
+.lg-squircle-sky {
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.20) 0%, rgba(56, 189, 248, 0.08) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #38BDF8;
+}
+
+/* Primary & Glass Pill Buttons */
+.lg-btn-primary {
+  background: #FAFAFA;
+  color: #090A0E;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 20px -10px rgba(255, 255, 255, 0.35);
+  transition: background-color 150ms ease, transform 150ms ease, opacity 150ms ease;
+}
+
+.lg-btn-primary:hover:not(:disabled) {
+  background: #FFFFFF;
+}
+
+.lg-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.lg-btn-glass {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #E4E4E7;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.lg-btn-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #FFFFFF;
+}
+
+.lg-btn-crimson {
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  color: #FDA4AF;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.lg-btn-crimson:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.24);
+  border-color: rgba(244, 63, 94, 0.48);
+  color: #FECDD3;
+}
+
+/* Subtle custom scrollbars matching #090A0E canvas */
+.lg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.lg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.lg-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.lg-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.45);
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  .lg-card,
+  .lg-card::after,
+  .lg-input,
+  .lg-btn-primary,
+  .lg-btn-glass,
+  .lg-btn-crimson {
+    transition: none !important;
+  }
+
+  .lg-card::after {
+    display: none !important;
+  }
+}

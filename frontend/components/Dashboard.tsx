@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
+import { AnimatePresence } from 'framer-motion';
 import Sidebar from './Sidebar';
 import DashboardView from './DashboardView';
 import WorkspaceOverview from './WorkspaceOverview';
@@ -51,7 +52,7 @@ import SpeakUIRestore from './SpeakUIRestore';
 import { DORMANT_NAV_ENABLED, DORMANT_NAV_KEYS } from './dormantNav';
 import SpacedRepetitionEngine from './enterprise/srs/SpacedRepetitionEngine';
 import StudentPortal from './enterprise/portal/StudentPortal';
-import CohortCommunityPage from './community/CohortCommunityPage';
+import CohortCommunityWorkspace from './cohort/CohortCommunityWorkspace';
 import UpdatesView from './UpdatesView';
 import { DeleteSpaceModal, ShareSpaceModal } from './modals';
 import { Theme } from '../App';
@@ -454,7 +455,7 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             case 'student_portal': return <StudentPortal />;
             case 'community':
             case 'portal_community':
-                return <CohortCommunityPage userEmail={userEmail} />;
+                return <CohortCommunityWorkspace userEmail={userEmail} />;
             case 'add_content':
                 if (isInstitutionalSpace(spaceCode)) {
                     return (
@@ -645,7 +646,17 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
 
             {!isExamActive && <HawkingFab onNavigate={handleNavigate} />}
 
-            {isSettingsOpen && <SettingsModal onClose={() => setIsSettingsOpen(false)} />}
+            <AnimatePresence>
+                {isSettingsOpen && (
+                    <SettingsModal
+                        onClose={() => setIsSettingsOpen(false)}
+                        userEmail={userEmail}
+                        theme={theme}
+                        toggleTheme={toggleTheme}
+                        onNavigate={handleNavigate}
+                    />
+                )}
+            </AnimatePresence>
             {isFeedbackOpen && <FeedbackModal onClose={() => setIsFeedbackOpen(false)} />}
             {isQuickGuideOpen && <QuickGuideModal onClose={() => setIsQuickGuideOpen(false)} />}
             {isContactUsOpen && <ContactUsSlide onClose={() => setIsContactUsOpen(false)} />}

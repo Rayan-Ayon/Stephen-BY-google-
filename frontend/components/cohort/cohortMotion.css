@@ -1,0 +1,305 @@
+/* ============================================================================
+   Cohort Community — iOS 26 Liquid Glass Material & Motion System
+   Scoped exclusively to Cohort Community components.
+   ============================================================================ */
+
+.cohort-shell {
+  position: relative;
+  background-color: #090A0E;
+  color: #F4F4F5;
+  isolation: isolate;
+}
+
+/* Subtle slow-drifting ambient light field behind glass layers */
+.cohort-ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.cohort-ambient-orb-warm {
+  position: absolute;
+  top: -120px;
+  right: -80px;
+  width: 520px;
+  height: 460px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.045) 0%, transparent 70%);
+  filter: blur(120px);
+  animation: cohortAmbientDriftWarm 28s ease-in-out infinite alternate;
+}
+
+.cohort-ambient-orb-cool {
+  position: absolute;
+  top: -100px;
+  left: 6%;
+  width: 540px;
+  height: 480px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(120, 145, 210, 0.04) 0%, transparent 70%);
+  filter: blur(120px);
+  animation: cohortAmbientDriftCool 34s ease-in-out infinite alternate;
+}
+
+@keyframes cohortAmbientDriftWarm {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-44px, 32px, 0) scale(1.06);
+  }
+}
+
+@keyframes cohortAmbientDriftCool {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(38px, 26px, 0) scale(1.05);
+  }
+}
+
+/* Tier 1: Floating Liquid Glass (Header, Capsules, Popovers, Sheets, Drawer) */
+.cohort-glass-floating {
+  background: linear-gradient(180deg, rgba(28, 31, 39, 0.72) 0%, rgba(16, 18, 24, 0.64) 100%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.04),
+    0 20px 48px -16px rgba(0, 0, 0, 0.7);
+  transition:
+    background 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cohort-glass-floating.is-scrolled {
+  background: linear-gradient(180deg, rgba(25, 28, 36, 0.86) 0%, rgba(14, 16, 22, 0.8) 100%);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05),
+    0 22px 52px -14px rgba(0, 0, 0, 0.82);
+}
+
+/* Tier 2: Crisp Architectural Content Card Surface (NO nested backdrop-filter) */
+.cohort-glass-card {
+  position: relative;
+  background: rgba(19, 21, 27, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 12px 32px -20px rgba(0, 0, 0, 0.75);
+  transition:
+    border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cohort-glass-card.is-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* Tier 3: Recessed Tactile Glass Wells (Search, Pills Track, Countdown, Equalizer) */
+.cohort-glass-well {
+  background: rgba(8, 10, 14, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Pointer-Reactive Specular Sheen (--gx / --gy tracked without React re-renders) */
+.cohort-sheen-target {
+  position: relative;
+}
+
+.cohort-sheen-target::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    220px circle at var(--gx, 50%) var(--gy, 0%),
+    rgba(255, 255, 255, 0.075) 0%,
+    rgba(255, 255, 255, 0.025) 38%,
+    transparent 72%
+  );
+  transition: opacity 220ms ease;
+  z-index: 1;
+}
+
+.cohort-sheen-target:hover::before {
+  opacity: 1;
+}
+
+.cohort-sheen-target > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* Layered iOS Squircle Tokens */
+.cohort-squircle-amber {
+  background: linear-gradient(160deg, rgba(245, 158, 11, 0.22) 0%, rgba(245, 158, 11, 0.09) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.cohort-squircle-neutral {
+  background: linear-gradient(160deg, rgba(36, 40, 50, 0.85) 0%, rgba(22, 25, 32, 0.78) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Circular Glass Icon Button */
+.cohort-glass-icon-btn {
+  background: linear-gradient(180deg, rgba(32, 36, 46, 0.72) 0%, rgba(19, 22, 29, 0.65) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 6px 16px -8px rgba(0, 0, 0, 0.7);
+  transition:
+    border-color 180ms ease,
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 180ms ease;
+}
+
+.cohort-glass-icon-btn:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.cohort-glass-icon-btn:active {
+  transform: scale(0.91);
+}
+
+/* Single Live Radar Pulse (only around live green status dot) */
+.cohort-live-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #22C55E;
+}
+
+.cohort-live-dot::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  animation: cohortLiveRadar 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes cohortLiveRadar {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.75;
+  }
+  75%, 100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+/* Equalizer Waveform Animation */
+.cohort-eq-bar {
+  transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.cohort-eq-bar.is-playing {
+  animation: cohortWaveBar var(--eq-dur, 720ms) ease-in-out var(--eq-delay, 0ms) infinite alternate;
+}
+
+@keyframes cohortWaveBar {
+  0% {
+    transform: scaleY(0.45);
+  }
+  100% {
+    transform: scaleY(1.22);
+  }
+}
+
+/* Subtle travelling specular sweep for 9-level leaderboard bar */
+.cohort-shimmer-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.cohort-shimmer-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 48px;
+  left: -48px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.38), transparent);
+  animation: cohortShimmerSweep 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes cohortShimmerSweep {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(460px);
+  }
+}
+
+/* Countdown Digit Capsule Subtle Tick */
+@keyframes cohortDigitTick {
+  0% {
+    opacity: 0.6;
+    transform: translateY(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cohort-digit-tick {
+  animation: cohortDigitTick 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Subtle scrollbar for independent sticky right rail */
+.cohort-rail-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.cohort-rail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cohort-rail-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+}
+
+.cohort-rail-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Reduced Motion Respect */
+@media (prefers-reduced-motion: reduce) {
+  .cohort-ambient-orb-warm,
+  .cohort-ambient-orb-cool,
+  .cohort-live-dot::after,
+  .cohort-eq-bar.is-playing,
+  .cohort-shimmer-bar::after,
+  .cohort-digit-tick {
+    animation: none !important;
+  }
+
+  .cohort-glass-card,
+  .cohort-glass-floating,
+  .cohort-glass-icon-btn,
+  .cohort-sheen-target::before {
+    transition: none !important;
+  }
+}

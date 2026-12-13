@@ -1,6 +1,28 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeftIcon, ChevronRightIcon, PlayIcon, XIcon } from './icons';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  X,
+  Target,
+  Trophy,
+  Flame,
+  CheckSquare,
+  Calendar as CalendarIcon,
+  ListChecks,
+  BookOpen,
+  Mic,
+  Headphones,
+  Brain,
+  PenTool,
+  Library,
+  Check,
+  Pencil,
+  Clock,
+  Zap,
+  Compass,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { StudyPlanOnboardingWizard } from './study-plan/StudyPlanOnboardingWizard';
 import { API_BASE_URL } from '@/src/config/api';
@@ -10,6 +32,14 @@ import {
   parseLocalIsoDate,
   subscribeToActivityUpdates,
 } from '@/services/streakService';
+import {
+  STUDY_SPRING,
+  STUDY_TAB_SPRING,
+  StudyAmbientField,
+  StudyGlassCard,
+  StudySquircle,
+  type StudySquircleTone,
+} from './shared/StudyGlassPrimitives';
 
 function cleanDisplayText(raw: string | undefined | null, fallback: string): string {
   if (!raw || typeof raw !== 'string') return fallback;
@@ -77,32 +107,57 @@ export interface StudyPlanMetrics {
 
 // ─── Visual Constants & Helpers ──────────────────────────────────────────────
 
-const SKILL_COLORS: Record<Skill, { pill: string; text: string; border: string; bg: string }> = {
-  Reading:     { pill: 'border border-blue-500/50 bg-blue-950/30 text-blue-400',    text: 'text-blue-400',    border: 'border-blue-600/40',    bg: 'bg-blue-950/40' },
-  Speaking:    { pill: 'border border-purple-500/50 bg-purple-950/30 text-purple-400', text: 'text-purple-400', border: 'border-purple-600/40', bg: 'bg-purple-950/40' },
-  Listening:   { pill: 'border border-orange-500/50 bg-orange-950/30 text-orange-400', text: 'text-orange-400', border: 'border-orange-600/40', bg: 'bg-orange-950/40' },
-  Grammar:     { pill: 'border border-indigo-500/50 bg-indigo-950/30 text-indigo-400', text: 'text-indigo-400', border: 'border-indigo-600/40', bg: 'bg-indigo-950/40' },
-  Writing:     { pill: 'border border-emerald-500/50 bg-emerald-950/30 text-emerald-400', text: 'text-emerald-400', border: 'border-emerald-600/40', bg: 'bg-emerald-950/40' },
-  Vocabulary:  { pill: 'border border-pink-500/50 bg-pink-950/30 text-pink-400',    text: 'text-pink-400',    border: 'border-pink-600/40',    bg: 'bg-pink-950/40' },
-};
-
-const SKILL_EMOJI: Record<Skill, string> = {
-  Reading: '📘', Speaking: '🎙', Listening: '🎧', Grammar: '🧠', Writing: '✏️', Vocabulary: '📚',
-};
-
-const SKILL_ICON_CIRCLE: Record<Skill, string> = {
-  Reading: 'bg-blue-500/20 text-blue-400',
-  Speaking: 'bg-purple-500/20 text-purple-400',
-  Listening: 'bg-orange-500/20 text-orange-400',
-  Grammar: 'bg-indigo-500/20 text-indigo-400',
-  Writing: 'bg-emerald-500/20 text-emerald-400',
-  Vocabulary: 'bg-pink-500/20 text-pink-400',
+const SKILL_META: Record<
+  Skill,
+  {
+    pill: string;
+    text: string;
+    tone: StudySquircleTone;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  }
+> = {
+  Reading: {
+    pill: 'border border-sky-500/35 bg-sky-500/12 text-sky-300',
+    text: 'text-sky-300',
+    tone: 'sky',
+    icon: BookOpen,
+  },
+  Speaking: {
+    pill: 'border border-slate-400/30 bg-slate-400/10 text-slate-200',
+    text: 'text-slate-200',
+    tone: 'slate',
+    icon: Mic,
+  },
+  Listening: {
+    pill: 'border border-amber-500/35 bg-amber-500/12 text-amber-300',
+    text: 'text-amber-300',
+    tone: 'amber',
+    icon: Headphones,
+  },
+  Grammar: {
+    pill: 'border border-slate-400/30 bg-slate-500/12 text-slate-300',
+    text: 'text-slate-300',
+    tone: 'slate',
+    icon: Brain,
+  },
+  Writing: {
+    pill: 'border border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
+    text: 'text-emerald-300',
+    tone: 'emerald',
+    icon: PenTool,
+  },
+  Vocabulary: {
+    pill: 'border border-amber-400/30 bg-amber-400/10 text-amber-200',
+    text: 'text-amber-200',
+    tone: 'amber',
+    icon: Library,
+  },
 };
 
 const DAYS_OF_WEEK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const MONTH_NAMES = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
 function normalizeSkill(raw: string): Skill {
@@ -117,21 +172,39 @@ function normalizeSkill(raw: string): Skill {
 }
 
 function SkillPill({ skill, size = 'xs' }: { skill: Skill; size?: 'xs' | 'sm' }) {
-  const colors = SKILL_COLORS[skill] || SKILL_COLORS.Reading;
-  const sizeClasses = size === 'xs'
-    ? 'text-[10px] px-2 py-0.5'
-    : 'text-xs px-3 py-1';
+  const meta = SKILL_META[skill] || SKILL_META.Reading;
+  const Icon = meta.icon;
+  const sizeClasses = size === 'xs' ? 'text-[10px] px-2 py-0.5' : 'text-xs px-3 py-1';
   return (
-    <span className={`${colors.pill} ${sizeClasses} rounded-full font-medium inline-flex items-center gap-1`}>
-      <span>{SKILL_EMOJI[skill]}</span>
+    <span className={`${meta.pill} ${sizeClasses} rounded-full font-medium inline-flex items-center gap-1 max-w-full`}>
+      <Icon className="w-3 h-3 shrink-0" strokeWidth={1.75} />
       <span className="truncate">{skill}</span>
     </span>
   );
 }
 
+function ElasticCheckBadge({ checked }: { checked: boolean }) {
+  return (
+    <AnimatePresence mode="wait">
+      {checked && (
+        <motion.span
+          key="checked"
+          initial={{ scale: 0.4, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          exit={{ scale: 0.4, opacity: 0 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+          className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 shrink-0"
+        >
+          <Check className="w-3 h-3" strokeWidth={2.5} />
+        </motion.span>
+      )}
+    </AnimatePresence>
+  );
+}
+
 function buildMonthGrid(year: number, monthIndex: number): (number | null)[][] {
   const firstDay = new Date(year, monthIndex, 1);
-  const startDayOfWeek = firstDay.getDay(); // 0 = Sun
+  const startDayOfWeek = firstDay.getDay();
   const totalDays = new Date(year, monthIndex + 1, 0).getDate();
 
   const grid: (number | null)[][] = [];
@@ -168,6 +241,7 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     day_streak: 0,
   });
 
+  const [viewMode, setViewMode] = useState<'calendar' | 'weekly'>('calendar');
   const [showWizard, setShowWizard] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [selectedTask, setSelectedTask] = useState<StudyPlanTaskRecord | null>(null);
@@ -269,6 +343,23 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     return map;
   }, [tasks]);
 
+  // Weekly Schedule Modules (grouped into 7-day blocks)
+  const weeklyModules = useMemo(() => {
+    const sorted = [...tasks].sort((a, b) =>
+      (a.scheduled_date || '').localeCompare(b.scheduled_date || '')
+    );
+    const weeks: Array<{ weekIndex: number; tasks: StudyPlanTaskRecord[]; completed: number }> = [];
+    for (let i = 0; i < sorted.length; i += 7) {
+      const slice = sorted.slice(i, i + 7);
+      weeks.push({
+        weekIndex: weeks.length + 1,
+        tasks: slice,
+        completed: slice.filter((t) => t.is_completed).length,
+      });
+    }
+    return weeks;
+  }, [tasks]);
+
   // Tasks indexed by day of current month (e.g., 1..31)
   const tasksByDayOfMonth = useMemo(() => {
     const map: Record<number, StudyPlanTaskRecord> = {};
@@ -279,7 +370,6 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
       const m = parseInt(mStr, 10) - 1;
       const day = parseInt(dayStr, 10);
       if (y === currentYear && m === currentMonth) {
-        // take first task of the day
         if (!map[day]) {
           map[day] = t;
         }
@@ -288,7 +378,7 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
     return map;
   }, [tasks, currentYear, currentMonth]);
 
-  // Today's Mission Task: Check today's date, or first uncompleted task, or first task
+  // Today's Mission Task
   const todayIso = useMemo(() => {
     const now = new Date();
     const y = now.getFullYear();
@@ -374,7 +464,6 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
         const resData = await res.json();
         const updatedTask = resData.task;
 
-        // Update tasks in local state
         setTasks((prev) =>
           prev.map((t) => (t.id === taskId ? { ...t, ...updatedTask } : t))
         );
@@ -382,7 +471,6 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
           setSelectedTask((prev) => (prev ? { ...prev, ...updatedTask } : null));
         }
 
-        // Recalculate metrics
         setMetrics((prev) => {
           const delta = newCompleted ? 1 : -1;
           const newCompletedCount = Math.max(0, prev.completed_tasks + delta);
@@ -433,11 +521,14 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
   // Loading skeleton screen
   if (loading) {
     return (
-      <div className="min-h-screen bg-black text-neutral-100 p-8 flex flex-col items-center justify-center">
-        <div className="w-10 h-10 border-3 border-rose-500 border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-xs text-neutral-400 font-semibold tracking-wider uppercase">
-          Hydrating Personalized Study Plan...
-        </p>
+      <div className="study-shell min-h-screen p-8 flex flex-col items-center justify-center">
+        <StudyAmbientField />
+        <div className="relative z-10 flex flex-col items-center">
+          <div className="w-10 h-10 border-2 border-amber-500/30 border-t-amber-400 rounded-full animate-spin mb-4" />
+          <p className="text-xs text-zinc-400 font-semibold tracking-wider uppercase">
+            Hydrating Personalized Study Plan...
+          </p>
+        </div>
       </div>
     );
   }
@@ -445,28 +536,38 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
   // 1. Empty / Diagnostic Gate (If no active plan exists)
   if (!hasPlan || !plan) {
     return (
-      <div className="min-h-screen bg-[#0D0F12] flex flex-col items-center justify-center p-6 text-center">
-        <span className="text-4xl mb-3">📅</span>
-        <h1 className="text-xl font-bold text-white">Personalized Cambridge Study Plan</h1>
-        <p className="text-xs text-zinc-400 max-w-md mt-2 mb-6">
-          Stop guessing what to practice every day. Activate your personalized IELTS roadmap calibrated to your target band and daily schedule.
-        </p>
-        <button
-          onClick={() => setShowWizard(true)}
-          className="px-6 py-3 rounded-xl bg-emerald-500 text-black text-xs font-bold hover:bg-emerald-400 transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-2"
-        >
-          <span>Take 2-Minute Diagnostic & Activate Plan →</span>
-        </button>
+      <div className="study-shell min-h-screen flex flex-col items-center justify-center p-6 text-center">
+        <StudyAmbientField />
+        <StudyGlassCard staggerIndex={0} className="relative z-10 max-w-lg w-full p-8 flex flex-col items-center">
+          <StudySquircle tone="amber" size="lg" className="mb-4">
+            <CalendarIcon className="w-5 h-5" strokeWidth={1.75} />
+          </StudySquircle>
+          <h1 className="text-xl font-bold text-white">Personalized Cambridge Study Plan</h1>
+          <p className="text-xs text-zinc-400 max-w-md mt-2 mb-6 leading-relaxed">
+            Stop guessing what to practice every day. Activate your personalized IELTS roadmap calibrated to your target band and daily schedule.
+          </p>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.97 }}
+            transition={STUDY_SPRING}
+            onClick={() => setShowWizard(true)}
+            className="px-6 py-3 rounded-[14px] bg-[#FAFAFA] text-[#090A0E] text-xs font-bold hover:bg-white transition-colors shadow-sm flex items-center gap-2 cursor-pointer"
+          >
+            <span>Take 2-Minute Diagnostic &amp; Activate Plan →</span>
+          </motion.button>
+        </StudyGlassCard>
 
-        {showWizard && (
-          <StudyPlanOnboardingWizard
-            onPlanCreated={() => {
-              setShowWizard(false);
-              fetchActivePlan();
-            }}
-            onCancel={() => setShowWizard(false)}
-          />
-        )}
+        <AnimatePresence>
+          {showWizard && (
+            <StudyPlanOnboardingWizard
+              onPlanCreated={() => {
+                setShowWizard(false);
+                fetchActivePlan();
+              }}
+              onCancel={() => setShowWizard(false)}
+            />
+          )}
+        </AnimatePresence>
       </div>
     );
   }
@@ -477,261 +578,463 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
   const todayDayNum = todayDate.getDate();
 
   return (
-    <div className="min-h-screen bg-black text-neutral-100 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
-      {/* ── Header ──────────────────────────────────────────────── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-neutral-100 tracking-tight">Study Plan</h1>
-          <span className="inline-block mt-2 bg-neutral-800/80 text-blue-400 border border-neutral-700/50 px-2.5 py-0.5 text-xs rounded-full">
-            🗺️ {plan.phase_name || `Phase 1: Foundation to Band ${plan.target_band}`}
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setShowWizard(true)}
-            className="bg-neutral-900 border border-neutral-800 text-neutral-300 rounded-lg px-3 py-1.5 text-sm hover:bg-neutral-800 transition flex items-center gap-1.5"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4">
-              <path strokeLinecap="round" strokeLinejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L6.832 19.82a4.5 4.5 0 0 1-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 0 1 1.13-1.897L16.863 4.487Zm0 0L19.5 7.125" />
-            </svg>
-            Edit plan
-          </button>
-          <div className="bg-neutral-800/60 border border-neutral-700/40 rounded-xl px-4 py-1.5 text-sm text-neutral-200 flex items-center gap-3">
-            <button
-              onClick={handlePrevMonth}
-              className="text-neutral-400 hover:text-white transition p-0.5"
-              aria-label="Previous Month"
-            >
-              <ChevronLeftIcon className="w-4 h-4" />
-            </button>
-            <span className="font-medium whitespace-nowrap">
-              {MONTH_NAMES[currentMonth]} {currentYear}
-            </span>
-            <button
-              onClick={handleNextMonth}
-              className="text-neutral-400 hover:text-white transition p-0.5"
-              aria-label="Next Month"
-            >
-              <ChevronRightIcon className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
+    <div className="study-shell min-h-screen p-4 sm:p-6 lg:p-8">
+      <StudyAmbientField />
 
-      {/* ── Metric Cards ────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-        {[
-          { label: 'Current Band', value: plan.current_band.toFixed(1), sub: 'Starting point', icon: '🎯' },
-          { label: 'Target Band', value: plan.target_band.toFixed(1), sub: 'Your goal', icon: '🏆' },
-          { label: 'Day Streak', value: `${metrics.day_streak}`, sub: metrics.day_streak > 0 ? 'Momentum active' : 'Start today', icon: '🔥', suffix: ' 🔥' },
-          { label: 'Progress', value: `${metrics.completed_tasks}/${metrics.total_tasks}`, sub: `${metrics.progress_percentage}% complete`, icon: '☑️' },
-        ].map((m, i) => (
-          <div key={i} className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 flex flex-col justify-between relative min-h-[100px]">
-            <div className="absolute top-4 right-4 text-xl opacity-60">{m.icon}</div>
-            <div>
-              <p className="text-xs text-neutral-400 uppercase tracking-wider font-semibold mb-1">{m.label}</p>
-              <p className="text-3xl font-extrabold text-white">{m.value}{m.suffix || ''}</p>
-            </div>
-            <p className="text-xs text-neutral-500 mt-2">{m.sub}</p>
-          </div>
-        ))}
-      </div>
-
-      {/* ── Today's Mission Hero Card ───────────────────────────── */}
-      {todaysMission && (
-        <div className="bg-gradient-to-r from-rose-600 to-red-600 rounded-2xl p-6 text-white shadow-lg flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+      <div className="relative z-10 max-w-7xl mx-auto space-y-6">
+        {/* ── Header ──────────────────────────────────────────────── */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <span className="text-xs uppercase font-semibold text-rose-100 tracking-wider">🎯 Today's Mission</span>
-            <h2 className="text-2xl font-bold mt-1 capitalize">{todaysMission.module}</h2>
-            <p className="text-rose-100 mt-1 text-sm">{todaysMission.title} {todaysMission.subtitle ? `— ${todaysMission.subtitle}` : ''}</p>
-            <div className="flex items-center gap-4 mt-4 text-sm opacity-90">
-              <span>⏱ {todaysMission.duration_minutes} min</span>
-              <span>⚡ +{todaysMission.xp_reward} XP</span>
-              {todaysMission.is_completed && <span className="bg-white/20 px-2 py-0.5 rounded-full text-xs">✓ Done</span>}
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">Study Plan</h1>
+            <span className="study-glass-well inline-flex items-center gap-1.5 mt-2 text-amber-300 px-3 py-1 text-xs rounded-full font-medium">
+              <Compass className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+              <span>{plan.phase_name || `Phase 1: Foundation to Band ${plan.target_band}`}</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {/* Calendar / Weekly Schedule Segmented Toggle */}
+            <div className="study-glass-well p-1 rounded-full inline-flex items-center gap-1" role="tablist">
+              {[
+                { id: 'calendar' as const, label: 'Calendar', icon: CalendarIcon },
+                { id: 'weekly' as const, label: 'Weekly Modules', icon: ListChecks },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = viewMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setViewMode(tab.id)}
+                    className={`relative px-3.5 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer z-10 ${
+                      active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="studyPlanTabPill"
+                        transition={STUDY_TAB_SPRING}
+                        className="absolute inset-0 rounded-full bg-[#FAFAFA] shadow-sm -z-10"
+                      />
+                    )}
+                    <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowWizard(true)}
+              className="study-glass-well hover:border-white/15 text-zinc-200 hover:text-white rounded-[14px] px-3.5 py-2 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5 text-amber-400" strokeWidth={1.75} />
+              <span>Edit plan</span>
+            </button>
+
+            <div className="study-glass-well rounded-[14px] px-3 py-1.5 text-xs text-zinc-200 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handlePrevMonth}
+                className="text-zinc-400 hover:text-white transition-colors p-0.5 cursor-pointer"
+                aria-label="Previous Month"
+              >
+                <ChevronLeft className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+              <span className="font-semibold whitespace-nowrap tabular-nums">
+                {MONTH_NAMES[currentMonth]} {currentYear}
+              </span>
+              <button
+                type="button"
+                onClick={handleNextMonth}
+                className="text-zinc-400 hover:text-white transition-colors p-0.5 cursor-pointer"
+                aria-label="Next Month"
+              >
+                <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+              </button>
             </div>
           </div>
-          <button
-            onClick={() => {
-              setSelectedTask(todaysMission);
-              setShowModal(true);
-            }}
-            className="bg-white text-rose-600 font-semibold px-5 py-2 rounded-full shadow hover:bg-rose-50 flex items-center gap-2 transition whitespace-nowrap"
-          >
-            <PlayIcon className="w-4 h-4" /> Start
-          </button>
         </div>
-      )}
 
-      {/* ── This Week's Focus ───────────────────────────────────── */}
-      <div className="mb-6">
-        <p className="text-xs text-neutral-400 uppercase tracking-wider font-semibold mb-2">This Week's Focus</p>
-        <div className="flex flex-wrap gap-2 mb-3">
-          {(['Reading', 'Speaking', 'Listening', 'Grammar', 'Writing', 'Vocabulary'] as Skill[])
-            .filter((s) => focusCounts[s] > 0)
-            .map((skill) => {
-              const colors = SKILL_COLORS[skill];
-              return (
-                <span key={skill} className={`${colors.bg} ${colors.border} border ${colors.text} px-3 py-1 rounded-full text-xs font-medium`}>
-                  {SKILL_EMOJI[skill]} {skill} ×{focusCounts[skill]}
-                </span>
-              );
-            })}
-        </div>
-        <div className="bg-neutral-900/80 border border-neutral-800 rounded-xl p-3 text-xs text-neutral-300">
-          📊 Overall Curriculum: {metrics.completed_tasks}/{metrics.total_tasks} tasks done · {Math.round((metrics.completed_tasks * (plan.daily_minutes || 30)) / 60)} hours completed
-        </div>
-      </div>
-
-      {/* ── Calendar Grid ───────────────────────────────────────── */}
-      <div className="mb-6">
-        <div className="grid grid-cols-7 gap-1 mb-2">
-          {DAYS_OF_WEEK.map((d) => (
-            <div key={d} className="text-center text-[10px] uppercase tracking-wider text-neutral-500 font-semibold py-1">{d}</div>
-          ))}
-        </div>
-        <div className="grid grid-cols-7 gap-1">
-          {monthGrid.map((week, ri) =>
-            week.map((day, ci) => {
-              if (day === null) {
-                return <div key={`empty-${ri}-${ci}`} className="min-h-[90px]" />;
-              }
-              const taskData = tasksByDayOfMonth[day];
-              const isToday =
-                currentYear === todayYear &&
-                currentMonth === todayMonth &&
-                day === todayDayNum;
-
-              // Check if date is in past
-              const cellDate = new Date(currentYear, currentMonth, day);
-              const isPast = cellDate < new Date(todayYear, todayMonth, todayDayNum);
-              const isOverdue = isPast && taskData && !taskData.is_completed;
-
-              const skillName = taskData ? normalizeSkill(taskData.module) : null;
-
-              return (
-                <div
-                  key={day}
-                  onClick={() => handleDayClick(day)}
-                  className={`rounded-2xl p-3 min-h-[90px] transition relative flex flex-col justify-between ${
-                    isToday
-                      ? 'bg-rose-600 text-white rounded-2xl shadow-lg ring-2 ring-rose-500 cursor-pointer'
-                      : taskData
-                        ? 'bg-neutral-900/60 border border-neutral-800/80 hover:border-neutral-700 cursor-pointer'
-                        : isPast
-                          ? 'bg-neutral-900/30 border border-neutral-800/40 opacity-40'
-                          : 'bg-neutral-900/60 border border-neutral-800/80'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className={`text-xs font-semibold ${isToday ? 'text-white' : isPast ? 'text-neutral-500' : 'text-neutral-400'}`}>
-                      {day}
-                    </span>
-
-                    {/* Completion or Overdue Indicators */}
-                    {taskData?.is_completed ? (
-                      <span className="text-[10px] text-emerald-400 font-bold">✓</span>
-                    ) : isOverdue ? (
-                      <span className="w-2 h-2 rounded-full bg-amber-400 ring-2 ring-amber-400/30" title="Overdue / Incomplete" />
-                    ) : null}
+        {/* ── Metric Cards ────────────────────────────────────────── */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {[
+            { label: 'Current Band', value: plan.current_band.toFixed(1), sub: 'Starting point', icon: Target, tone: 'slate' as StudySquircleTone },
+            { label: 'Target Band', value: plan.target_band.toFixed(1), sub: 'Your goal', icon: Trophy, tone: 'amber' as StudySquircleTone },
+            { label: 'Day Streak', value: `${metrics.day_streak}`, sub: metrics.day_streak > 0 ? 'Momentum active' : 'Start today', icon: Flame, tone: 'amber' as StudySquircleTone, suffix: ' days' },
+            { label: 'Progress', value: `${metrics.completed_tasks}/${metrics.total_tasks}`, sub: `${metrics.progress_percentage}% complete`, icon: CheckSquare, tone: 'emerald' as StudySquircleTone, pct: metrics.progress_percentage },
+          ].map((m, i) => {
+            const Icon = m.icon;
+            return (
+              <StudyGlassCard key={m.label} staggerIndex={i} className="p-5 flex flex-col justify-between min-h-[112px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] text-zinc-400 uppercase tracking-wider font-semibold mb-1.5">
+                      {m.label}
+                    </p>
+                    <p className="text-2xl sm:text-3xl font-extrabold text-white tabular-nums tracking-tight">
+                      {m.value}
+                      {m.suffix && <span className="text-xs font-medium text-zinc-400">{m.suffix}</span>}
+                    </p>
                   </div>
-
-                  {taskData && skillName && (
-                    <div className="mt-1.5 flex flex-col gap-1">
-                      <SkillPill skill={skillName} size="xs" />
-                      {isOverdue && !isToday && (
-                        <span className="text-[9px] text-amber-400 font-medium">⚠️ Overdue</span>
-                      )}
+                  <StudySquircle tone={m.tone} size="sm">
+                    <Icon className="w-4 h-4" strokeWidth={1.75} />
+                  </StudySquircle>
+                </div>
+                <div className="mt-3">
+                  {typeof m.pct === 'number' && (
+                    <div className="study-glass-well h-1.5 rounded-full overflow-hidden mb-1.5">
+                      <motion.div
+                        className="h-full rounded-full bg-emerald-400"
+                        initial={{ width: 0 }}
+                        animate={{ width: `${Math.min(100, Math.max(0, m.pct))}%` }}
+                        transition={STUDY_SPRING}
+                      />
                     </div>
                   )}
+                  <p className="text-xs text-zinc-400 tabular-nums">{m.sub}</p>
                 </div>
-              );
-            })
-          )}
+              </StudyGlassCard>
+            );
+          })}
         </div>
+
+        {/* ── Today's Mission Hero Card ───────────────────────────── */}
+        {todaysMission && (
+          <StudyGlassCard staggerIndex={4} className="p-6 relative overflow-hidden">
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  'radial-gradient(460px circle at 8% 20%, rgba(245, 158, 11, 0.12), transparent 68%)',
+              }}
+            />
+            <div className="relative z-10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold uppercase tracking-wider">
+                  <Target className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Today&apos;s Mission</span>
+                </div>
+                <h2 className="text-2xl font-bold text-white mt-2 capitalize">{todaysMission.module}</h2>
+                <p className="text-zinc-300 mt-1 text-sm">
+                  {todaysMission.title} {todaysMission.subtitle ? `— ${todaysMission.subtitle}` : ''}
+                </p>
+                <div className="flex items-center gap-4 mt-4 text-xs text-zinc-300 tabular-nums">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.75} />
+                    {todaysMission.duration_minutes} min
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-amber-300 font-semibold">
+                    <Zap className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    +{todaysMission.xp_reward} XP
+                  </span>
+                  {todaysMission.is_completed && (
+                    <span className="inline-flex items-center gap-1 bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 px-2.5 py-0.5 rounded-full text-xs font-semibold">
+                      <Check className="w-3 h-3" strokeWidth={2.5} /> Done
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <motion.button
+                type="button"
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={STUDY_SPRING}
+                onClick={() => {
+                  setSelectedTask(todaysMission);
+                  setShowModal(true);
+                }}
+                className="bg-[#FAFAFA] hover:bg-white text-[#090A0E] font-semibold px-5 py-2.5 rounded-full shadow-sm flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" strokeWidth={1.75} />
+                <span>Start</span>
+              </motion.button>
+            </div>
+          </StudyGlassCard>
+        )}
+
+        {/* ── This Week's Focus ───────────────────────────────────── */}
+        <StudyGlassCard className="p-5">
+          <p className="text-[11px] text-zinc-400 uppercase tracking-wider font-semibold mb-3">
+            This Week&apos;s Focus
+          </p>
+          <div className="flex flex-wrap gap-2 mb-3.5">
+            {(['Reading', 'Speaking', 'Listening', 'Grammar', 'Writing', 'Vocabulary'] as Skill[])
+              .filter((s) => focusCounts[s] > 0)
+              .map((skill) => {
+                const meta = SKILL_META[skill];
+                const Icon = meta.icon;
+                return (
+                  <span
+                    key={skill}
+                    className={`${meta.pill} px-3 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 tabular-nums`}
+                  >
+                    <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>{skill} ×{focusCounts[skill]}</span>
+                  </span>
+                );
+              })}
+          </div>
+          <div className="study-glass-well rounded-[14px] px-4 py-3 text-xs text-zinc-300 tabular-nums">
+            Overall Curriculum: <strong className="text-white">{metrics.completed_tasks}/{metrics.total_tasks}</strong> tasks done ·{' '}
+            <strong className="text-amber-300">{Math.round((metrics.completed_tasks * (plan.daily_minutes || 30)) / 60)} hours</strong> completed
+          </div>
+        </StudyGlassCard>
+
+        {/* ── Calendar Grid OR Weekly Schedule Modules ────────────── */}
+        <AnimatePresence mode="wait">
+          {viewMode === 'calendar' ? (
+            <motion.div
+              key="calendar-view"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={STUDY_SPRING}
+            >
+              <StudyGlassCard className="p-4 sm:p-5">
+                <div className="grid grid-cols-7 gap-1.5 mb-2">
+                  {DAYS_OF_WEEK.map((d) => (
+                    <div key={d} className="text-center text-[10px] uppercase tracking-wider text-zinc-500 font-semibold py-1">
+                      {d}
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {monthGrid.map((week, ri) =>
+                    week.map((day, ci) => {
+                      if (day === null) {
+                        return <div key={`empty-${ri}-${ci}`} className="min-h-[92px]" />;
+                      }
+                      const taskData = tasksByDayOfMonth[day];
+                      const isToday =
+                        currentYear === todayYear &&
+                        currentMonth === todayMonth &&
+                        day === todayDayNum;
+
+                      const cellDate = new Date(currentYear, currentMonth, day);
+                      const isPast = cellDate < new Date(todayYear, todayMonth, todayDayNum);
+                      const isOverdue = isPast && taskData && !taskData.is_completed;
+                      const skillName = taskData ? normalizeSkill(taskData.module) : null;
+
+                      return (
+                        <motion.div
+                          key={day}
+                          whileHover={taskData ? { y: -2 } : undefined}
+                          transition={STUDY_SPRING}
+                          onClick={() => handleDayClick(day)}
+                          className={`rounded-[16px] p-2.5 sm:p-3 min-h-[92px] transition-colors relative flex flex-col justify-between ${
+                            isToday
+                              ? 'bg-amber-500/15 border border-amber-400/60 ring-1 ring-amber-400/40 text-white cursor-pointer'
+                              : taskData
+                                ? 'study-glass-well hover:border-white/20 cursor-pointer'
+                                : isPast
+                                  ? 'bg-white/[0.015] border border-white/[0.04] opacity-45'
+                                  : 'bg-white/[0.02] border border-white/[0.05]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span
+                              className={`text-xs font-semibold tabular-nums ${
+                                isToday ? 'text-amber-300' : isPast ? 'text-zinc-500' : 'text-zinc-300'
+                              }`}
+                            >
+                              {day}
+                            </span>
+
+                            {taskData?.is_completed ? (
+                              <ElasticCheckBadge checked={true} />
+                            ) : isOverdue ? (
+                              <span
+                                className="w-2 h-2 rounded-full bg-amber-400 ring-2 ring-amber-400/25"
+                                title="Overdue / Incomplete"
+                              />
+                            ) : null}
+                          </div>
+
+                          {taskData && skillName && (
+                            <div className="mt-1.5 flex flex-col gap-1">
+                              <SkillPill skill={skillName} size="xs" />
+                              {isOverdue && !isToday && (
+                                <span className="text-[9px] text-amber-400 font-medium">Overdue</span>
+                              )}
+                            </div>
+                          )}
+                        </motion.div>
+                      );
+                    })
+                  )}
+                </div>
+              </StudyGlassCard>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="weekly-view"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={STUDY_SPRING}
+              className="space-y-4"
+            >
+              {weeklyModules.map((wk, wIdx) => {
+                const pct = wk.tasks.length ? Math.round((wk.completed / wk.tasks.length) * 100) : 0;
+                return (
+                  <StudyGlassCard key={wk.weekIndex} staggerIndex={wIdx} className="p-5 space-y-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-white tabular-nums">
+                          Week {wk.weekIndex} Module
+                        </h3>
+                        <p className="text-xs text-zinc-400 tabular-nums">
+                          {wk.completed}/{wk.tasks.length} missions completed ({pct}%)
+                        </p>
+                      </div>
+                      <div className="w-32 study-glass-well h-1.5 rounded-full overflow-hidden">
+                        <motion.div
+                          className="h-full rounded-full bg-[#F59E0B]"
+                          initial={{ width: 0 }}
+                          animate={{ width: `${pct}%` }}
+                          transition={STUDY_SPRING}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {wk.tasks.map((t) => {
+                        const skill = normalizeSkill(t.module);
+                        const meta = SKILL_META[skill];
+                        const Icon = meta.icon;
+                        return (
+                          <div
+                            key={t.id}
+                            onClick={() => {
+                              setSelectedTask(t);
+                              setShowModal(true);
+                            }}
+                            className="study-glass-well hover:border-white/20 rounded-[14px] p-3.5 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <StudySquircle tone={meta.tone} size="sm">
+                                <Icon className="w-4 h-4" strokeWidth={1.75} />
+                              </StudySquircle>
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-white truncate">{t.title}</p>
+                                <p className="text-[11px] text-zinc-400 tabular-nums">
+                                  {(t.scheduled_date || '').split('T')[0]} · {t.duration_minutes} min
+                                </p>
+                              </div>
+                            </div>
+                            {t.is_completed ? (
+                              <ElasticCheckBadge checked={true} />
+                            ) : (
+                              <span className="text-[11px] text-amber-400 font-semibold shrink-0 tabular-nums">
+                                +{t.xp_reward} XP
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </StudyGlassCard>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* ── Day Detail Modal (Screenshots 15 & 16) ────────────────── */}
+      {/* ── Day Detail Modal ────────────────────────────────────── */}
       <AnimatePresence>
         {showModal && selectedTask && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+            className="fixed inset-0 bg-[#090A0E]/80 backdrop-blur-md z-50 flex items-center justify-center p-4"
             onClick={() => setShowModal(false)}
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              transition={{ duration: 0.2 }}
-              className="bg-neutral-900 border border-neutral-800 rounded-3xl max-w-lg w-full p-6 text-neutral-100 shadow-2xl relative"
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              transition={STUDY_SPRING}
+              className="study-glass-floating rounded-[22px] max-w-lg w-full p-6 text-zinc-100 relative"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Close Button */}
               <button
+                type="button"
                 onClick={() => setShowModal(false)}
-                className="absolute top-4 right-4 text-neutral-500 hover:text-white transition"
+                className="absolute top-4 right-4 text-zinc-400 hover:text-white p-1.5 rounded-[10px] hover:bg-white/[0.06] transition-colors cursor-pointer"
               >
-                <XIcon className="w-5 h-5" />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
 
-              {/* Modal Header */}
               {(() => {
                 const sDate = parseLocalIsoDate(selectedTask.scheduled_date);
                 const dayName = !sDate || isNaN(sDate.getTime()) ? '' : sDate.toLocaleDateString('en-US', { weekday: 'long' });
                 const dateStr = !sDate || isNaN(sDate.getTime()) ? selectedTask.scheduled_date : sDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
                 const skill = normalizeSkill(selectedTask.module);
+                const meta = SKILL_META[skill];
+                const SkillIcon = meta.icon;
 
                 return (
                   <>
-                    <div className="flex items-start justify-between mb-5">
+                    <div className="flex items-start justify-between mb-5 pr-8">
                       <div>
                         <h3 className="text-lg font-bold text-white">{dayName}</h3>
-                        <p className="text-xs text-neutral-400 mt-0.5">{dateStr}</p>
+                        <p className="text-xs text-zinc-400 mt-0.5 tabular-nums">{dateStr}</p>
                       </div>
                       <div className="text-right">
-                        <p className="text-emerald-400 font-bold text-sm">{selectedTask.duration_minutes} min</p>
-                        <p className="text-[10px] text-neutral-500 uppercase tracking-wider">EST. TIME</p>
+                        <p className="text-amber-400 font-bold text-sm tabular-nums">{selectedTask.duration_minutes} min</p>
+                        <p className="text-[10px] text-zinc-500 uppercase tracking-wider">EST. TIME</p>
                       </div>
                     </div>
 
                     {/* Main Subject Panel */}
-                    <div className="bg-neutral-800/50 border border-neutral-700/50 rounded-2xl p-4 mb-3">
-                      <div className="flex items-center gap-3 mb-2">
-                        <div className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold ${SKILL_ICON_CIRCLE[skill]}`}>
-                          {SKILL_EMOJI[skill]}
+                    <div className="study-glass-well rounded-[14px] p-4 mb-3">
+                      <div className="flex items-center justify-between gap-3 mb-2">
+                        <div className="flex items-center gap-3">
+                          <StudySquircle tone={meta.tone} size="sm">
+                            <SkillIcon className="w-4 h-4" strokeWidth={1.75} />
+                          </StudySquircle>
+                          <span className={`text-sm font-semibold ${meta.text}`}>{skill}</span>
                         </div>
-                        <span className={`text-sm font-semibold ${SKILL_COLORS[skill].text}`}>{skill}</span>
+                        <ElasticCheckBadge checked={selectedTask.is_completed} />
                       </div>
                       <p className="text-sm font-medium text-white mb-3">{selectedTask.title}</p>
                       <div className="flex flex-wrap gap-2">
-                        <span className="bg-neutral-700/50 text-neutral-300 text-[10px] px-2 py-0.5 rounded-full border border-neutral-600/30">
-                          {selectedTask.task_type === 'drill' ? '🎯 Drill' : '📹 Video Lesson'}
+                        <span className="bg-white/[0.05] text-zinc-300 text-[10px] px-2.5 py-0.5 rounded-full border border-white/10">
+                          {selectedTask.task_type === 'drill' ? 'Drill' : 'Video Lesson'}
                         </span>
-                        <span className="bg-neutral-700/50 text-neutral-300 text-[10px] px-2 py-0.5 rounded-full border border-neutral-600/30">
+                        <span className="bg-white/[0.05] text-zinc-300 text-[10px] px-2.5 py-0.5 rounded-full border border-white/10">
                           {plan.phase_name || 'Phase 1 - Foundation'}
                         </span>
-                        <span className="bg-amber-900/30 text-amber-400 text-[10px] px-2 py-0.5 rounded-full border border-amber-600/30">
-                          ⚡ +{selectedTask.xp_reward} XP
+                        <span className="bg-amber-500/15 text-amber-300 text-[10px] px-2.5 py-0.5 rounded-full border border-amber-500/30 tabular-nums">
+                          +{selectedTask.xp_reward} XP
                         </span>
                       </div>
                     </div>
 
                     {/* Note Item in Bangla */}
-                    <div className="bg-neutral-800/30 border border-neutral-700/30 rounded-xl p-3 flex items-center justify-between mb-3">
+                    <div className="study-glass-well rounded-[14px] p-3 flex items-center justify-between mb-3">
                       <div className="flex items-center gap-3">
-                        <span className="text-lg">📘</span>
+                        <StudySquircle tone="sky" size="sm">
+                          <BookOpen className="w-4 h-4" strokeWidth={1.75} />
+                        </StudySquircle>
                         <div>
                           <p className="text-sm font-medium text-white">
                             {selectedTask.subtitle || 'Instructional Note'}
                           </p>
-                          <p className="text-[11px] text-neutral-400">
+                          <p className="text-[11px] text-zinc-400">
                             {selectedTask.notes_bangla || `${skill} Module · Note in Bangla`}
                           </p>
                         </div>
                       </div>
-                      <ChevronRightIcon className="w-4 h-4 text-neutral-500 flex-shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" strokeWidth={1.75} />
                     </div>
 
                     {/* YouTube Video Item */}
@@ -740,39 +1043,57 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
                         href={selectedTask.video_url || `https://www.youtube.com/results?search_query=${encodeURIComponent(selectedTask.video_title)}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="bg-neutral-800/30 border border-neutral-700/30 rounded-xl p-3 flex items-center justify-between hover:bg-neutral-800/60 transition mb-3 block"
+                        className="study-glass-well hover:border-white/20 rounded-[14px] p-3 flex items-center justify-between transition-colors mb-3 block"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="text-lg flex-shrink-0">📹</span>
+                          <StudySquircle tone="amber" size="sm">
+                            <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          </StudySquircle>
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-white truncate">{selectedTask.video_title}</p>
-                            <p className="text-[11px] text-neutral-400 truncate">Educational Lesson · YouTube video</p>
+                            <p className="text-[11px] text-zinc-400 truncate">Educational Lesson · YouTube video</p>
                           </div>
                         </div>
-                        <PlayIcon className="w-4 h-4 text-neutral-500 flex-shrink-0" />
+                        <Play className="w-4 h-4 text-zinc-400 shrink-0" strokeWidth={1.75} />
                       </a>
                     )}
 
                     {/* Primary Footer Button */}
-                    <button
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.98 }}
+                      transition={STUDY_SPRING}
                       onClick={() => handleLaunchTaskRoute(selectedTask.action_route)}
-                      className="bg-rose-600 hover:bg-rose-500 text-white font-medium py-3 rounded-2xl w-full text-center flex items-center justify-center gap-2 shadow-lg shadow-rose-950/30 mt-4 transition"
+                      className="bg-[#FAFAFA] hover:bg-white text-[#090A0E] font-semibold py-3 rounded-[14px] w-full text-center flex items-center justify-center gap-2 shadow-sm mt-4 transition-colors cursor-pointer"
                     >
-                      <PlayIcon className="w-4 h-4" /> Open lesson / Launch Practice
-                    </button>
+                      <Play className="w-4 h-4 fill-current" strokeWidth={1.75} />
+                      <span>Open lesson / Launch Practice</span>
+                    </motion.button>
 
                     {/* Completion Toggle Button */}
-                    <button
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.98 }}
+                      transition={STUDY_SPRING}
                       disabled={isToggling}
                       onClick={() => handleToggleTask(selectedTask.id, !selectedTask.is_completed)}
-                      className={`w-full mt-3 py-2.5 rounded-xl text-xs font-bold border transition-all ${
+                      className={`w-full mt-3 py-2.5 rounded-[14px] text-xs font-bold border transition-colors flex items-center justify-center gap-2 cursor-pointer ${
                         selectedTask.is_completed
-                          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                          : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border-zinc-700'
+                          ? 'bg-emerald-500/18 text-emerald-300 border-emerald-500/40'
+                          : 'study-glass-well text-zinc-200 hover:border-white/20'
                       }`}
                     >
-                      {selectedTask.is_completed ? '✓ Completed (Click to Undo)' : 'Mark as Completed'}
-                    </button>
+                      {selectedTask.is_completed && (
+                        <motion.span
+                          initial={{ scale: 0.5 }}
+                          animate={{ scale: 1 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 18 }}
+                        >
+                          <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                        </motion.span>
+                      )}
+                      <span>{selectedTask.is_completed ? 'Completed (Click to Undo)' : 'Mark as Completed'}</span>
+                    </motion.button>
                   </>
                 );
               })()}
@@ -782,23 +1103,25 @@ export default function StudyPlanView({ userEmail, onNavigate }: StudyPlanViewPr
       </AnimatePresence>
 
       {/* ── Edit Plan Wizard Modal ─────────────────────────────── */}
-      {showWizard && (
-        <StudyPlanOnboardingWizard
-          initialValues={{
-            current_band: plan.current_band,
-            target_band: plan.target_band,
-            duration_weeks: plan.duration_weeks,
-            daily_minutes: plan.daily_minutes,
-            exam_type: plan.exam_type,
-            weak_areas: plan.weak_areas,
-          }}
-          onPlanCreated={() => {
-            setShowWizard(false);
-            fetchActivePlan();
-          }}
-          onCancel={() => setShowWizard(false)}
-        />
-      )}
+      <AnimatePresence>
+        {showWizard && (
+          <StudyPlanOnboardingWizard
+            initialValues={{
+              current_band: plan.current_band,
+              target_band: plan.target_band,
+              duration_weeks: plan.duration_weeks,
+              daily_minutes: plan.daily_minutes,
+              exam_type: plan.exam_type,
+              weak_areas: plan.weak_areas,
+            }}
+            onPlanCreated={() => {
+              setShowWizard(false);
+              fetchActivePlan();
+            }}
+            onCancel={() => setShowWizard(false)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

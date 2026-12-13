@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { X, GraduationCap, Briefcase, Target, Clock, Sparkles, Check } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { API_BASE_URL, parseApiError } from '@/src/config/api';
 import { getActiveWorkspaceTag, getWorkspaceHeaders } from '@/workspaceContext';
+import { STUDY_SPRING, STUDY_TAB_SPRING, StudySquircle } from '../shared/StudyGlassPrimitives';
 
 interface WizardProps {
   onPlanCreated: () => void;
@@ -85,71 +88,117 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0B0D10]/85 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="bg-[#14171F] border border-zinc-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 bg-[#090A0E]/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+      onClick={onCancel}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 14 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 14 }}
+        transition={STUDY_SPRING}
+        onClick={(e) => e.stopPropagation()}
+        className="study-glass-floating rounded-[22px] max-w-lg w-full p-6 relative my-8"
+      >
         {onCancel && (
           <button
+            type="button"
             onClick={onCancel}
-            className="absolute top-4 right-4 text-zinc-400 hover:text-white transition p-1 text-sm rounded-lg hover:bg-zinc-800"
+            className="absolute top-4 right-4 text-zinc-400 hover:text-white transition-colors p-1.5 rounded-[10px] hover:bg-white/[0.06] cursor-pointer"
             aria-label="Close"
           >
-            ✕
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
+        )}
+
+        {/* Step Progress Indicator */}
+        {!isGenerating && (
+          <div className="flex items-center gap-1.5 mb-5 pr-8">
+            {[1, 2, 3].map((s) => (
+              <div key={s} className="flex-1 h-1 rounded-full study-glass-well overflow-hidden">
+                <motion.div
+                  className="h-full rounded-full bg-[#F59E0B]"
+                  initial={false}
+                  animate={{ width: step >= s ? '100%' : '0%' }}
+                  transition={STUDY_SPRING}
+                />
+              </div>
+            ))}
+          </div>
         )}
 
         {isGenerating ? (
           <div className="py-12 flex flex-col items-center justify-center text-center">
-            <div className="w-12 h-12 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mb-4" />
+            <div className="w-12 h-12 rounded-full border-2 border-amber-500/30 border-t-amber-400 animate-spin mb-4" />
             <h3 className="text-base font-semibold text-white">
               Synthesizing Your Cambridge Study Plan...
             </h3>
-            <p className="text-xs text-zinc-400 mt-2 max-w-xs">
+            <p className="text-xs text-zinc-400 mt-2 max-w-xs leading-relaxed">
               Calculating daily targets, sequencing foundational exercises, and constructing daily missions.
             </p>
           </div>
         ) : (
-          <>
+          <AnimatePresence mode="wait">
             {/* Step 1: Band Goals & Exam Type */}
             {step === 1 && (
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  Step 1 of 3 · Target Calibration
-                </span>
-                <h2 className="text-lg font-bold text-white mt-1">What are your Band Goals?</h2>
+              <motion.div
+                key="step-1"
+                initial={{ opacity: 0, x: 10 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -10 }}
+                transition={STUDY_SPRING}
+              >
+                <div className="flex items-center gap-2.5 mb-1">
+                  <StudySquircle tone="amber" size="sm">
+                    <Target className="w-4 h-4" strokeWidth={1.75} />
+                  </StudySquircle>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 tabular-nums">
+                    Step 1 of 3 · Target Calibration
+                  </span>
+                </div>
+                <h2 className="text-lg font-bold text-white mt-2">What are your Band Goals?</h2>
 
-                {/* Exam Type Toggle */}
-                <div className="flex bg-[#101217] p-1 rounded-xl border border-zinc-800 mt-4 mb-4">
-                  <button
-                    type="button"
-                    onClick={() => setExamType('academic')}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                      examType === 'academic'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    🎓 IELTS Academic
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExamType('general')}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                      examType === 'general'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    💼 General Training
-                  </button>
+                {/* Exam Type Segmented Toggle */}
+                <div className="study-glass-well flex p-1 rounded-[14px] mt-4 mb-4">
+                  {[
+                    { id: 'academic', label: 'IELTS Academic', icon: GraduationCap },
+                    { id: 'general', label: 'General Training', icon: Briefcase },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    const active = examType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setExamType(opt.id)}
+                        className={`relative flex-1 py-2 text-xs font-semibold rounded-[10px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer z-10 ${
+                          active ? 'text-[#090A0E]' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="wizardExamTypePill"
+                            transition={STUDY_TAB_SPRING}
+                            className="absolute inset-0 rounded-[10px] bg-[#FAFAFA] shadow-sm -z-10"
+                          />
+                        )}
+                        <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="grid grid-cols-2 gap-4 my-4">
-                  <div className="bg-[#101217] p-4 rounded-xl border border-zinc-800">
-                    <label className="text-xs text-zinc-400">Current Starting Band</label>
+                <div className="grid grid-cols-2 gap-3.5 my-4">
+                  <div className="study-glass-well p-4 rounded-[14px]">
+                    <label className="text-xs text-zinc-400 block">Current Starting Band</label>
                     <select
                       value={currentBand}
                       onChange={(e) => setCurrentBand(parseFloat(e.target.value))}
-                      className="w-full mt-2 bg-[#191D26] text-white p-2 rounded-lg border border-zinc-700 text-sm font-semibold focus:outline-none focus:border-emerald-500"
+                      className="w-full mt-2 bg-[#13151B] text-white p-2.5 rounded-[10px] border border-white/10 text-sm font-semibold tabular-nums focus:outline-none focus:border-amber-500/60"
                     >
                       {[4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0].map((b) => (
                         <option key={b} value={b}>
@@ -158,12 +207,12 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="bg-[#101217] p-4 rounded-xl border border-zinc-800">
-                    <label className="text-xs text-zinc-400">Target Band Score</label>
+                  <div className="study-glass-well p-4 rounded-[14px]">
+                    <label className="text-xs text-zinc-400 block">Target Band Score</label>
                     <select
                       value={targetBand}
                       onChange={(e) => setTargetBand(parseFloat(e.target.value))}
-                      className="w-full mt-2 bg-[#191D26] text-emerald-400 p-2 rounded-lg border border-emerald-500/40 text-sm font-semibold focus:outline-none focus:border-emerald-500"
+                      className="w-full mt-2 bg-[#13151B] text-amber-400 p-2.5 rounded-[10px] border border-amber-500/40 text-sm font-semibold tabular-nums focus:outline-none focus:border-amber-400"
                     >
                       {[6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0].map((b) => (
                         <option key={b} value={b}>
@@ -174,24 +223,38 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                   </div>
                 </div>
 
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.98 }}
+                  transition={STUDY_SPRING}
                   onClick={() => setStep(2)}
-                  className="w-full py-2.5 rounded-xl bg-emerald-500 text-black font-semibold text-xs hover:bg-emerald-400 transition-all shadow-md shadow-emerald-500/20"
+                  className="w-full py-2.5 rounded-[14px] bg-[#FAFAFA] text-[#090A0E] font-semibold text-xs hover:bg-white transition-colors shadow-sm cursor-pointer"
                 >
                   Next: Time Commitment →
-                </button>
-              </div>
+                </motion.button>
+              </motion.div>
             )}
 
             {/* Step 2: Time & Duration */}
             {step === 2 && (
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  Step 2 of 3 · Timeline & Budget
-                </span>
-                <h2 className="text-lg font-bold text-white mt-1">When is your exam?</h2>
-                <div className="space-y-4 my-6">
+              <motion.div
+                key="step-2"
+                initial={{ opacity: 0, x: 10 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -10 }}
+                transition={STUDY_SPRING}
+              >
+                <div className="flex items-center gap-2.5 mb-1">
+                  <StudySquircle tone="amber" size="sm">
+                    <Clock className="w-4 h-4" strokeWidth={1.75} />
+                  </StudySquircle>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 tabular-nums">
+                    Step 2 of 3 · Timeline &amp; Budget
+                  </span>
+                </div>
+                <h2 className="text-lg font-bold text-white mt-2">When is your exam?</h2>
+
+                <div className="space-y-4 my-5">
                   <div>
                     <label className="text-xs text-zinc-400 mb-2 block">Preparation Duration</label>
                     <div className="grid grid-cols-4 gap-2">
@@ -200,23 +263,26 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                         { label: '1 Month', val: 4 },
                         { label: '2 Months', val: 8 },
                         { label: '3 Months', val: 12 },
-                      ].map((d) => (
-                        <button
-                          key={d.val}
-                          type="button"
-                          onClick={() => {
-                            setDurationWeeks(d.val);
-                            setTargetExamDate('');
-                          }}
-                          className={`py-2 text-xs font-semibold rounded-lg border transition-all ${
-                            durationWeeks === d.val && !targetExamDate
-                              ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400'
-                              : 'bg-[#101217] border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      ))}
+                      ].map((d) => {
+                        const active = durationWeeks === d.val && !targetExamDate;
+                        return (
+                          <button
+                            key={d.val}
+                            type="button"
+                            onClick={() => {
+                              setDurationWeeks(d.val);
+                              setTargetExamDate('');
+                            }}
+                            className={`py-2 text-xs font-semibold rounded-[12px] border transition-colors cursor-pointer tabular-nums ${
+                              active
+                                ? 'bg-amber-500/18 border-amber-500/50 text-amber-300'
+                                : 'study-glass-well text-zinc-400 hover:text-zinc-100'
+                            }`}
+                          >
+                            {d.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                   <div>
@@ -244,7 +310,7 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                           }
                         }
                       }}
-                      className="w-full py-2 px-3 text-xs rounded-lg border border-zinc-800 bg-[#101217] text-zinc-200 focus:outline-none focus:border-emerald-500"
+                      className="study-glass-well w-full py-2.5 px-3 text-xs rounded-[12px] text-zinc-200 focus:outline-none focus:border-amber-500/50 tabular-nums"
                     />
                   </div>
                   <div>
@@ -257,99 +323,128 @@ export const StudyPlanOnboardingWizard: React.FC<WizardProps> = ({
                         { label: '45 mins', val: 45 },
                         { label: '1.5 hrs', val: 90 },
                         { label: '2+ hrs', val: 120 },
-                      ].map((t) => (
-                        <button
-                          key={t.val}
-                          type="button"
-                          onClick={() => setDailyMinutes(t.val)}
-                          className={`py-2 text-xs font-semibold rounded-lg border transition-all ${
-                            dailyMinutes === t.val
-                              ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400'
-                              : 'bg-[#101217] border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {t.label}
-                        </button>
-                      ))}
+                      ].map((t) => {
+                        const active = dailyMinutes === t.val;
+                        return (
+                          <button
+                            key={t.val}
+                            type="button"
+                            onClick={() => setDailyMinutes(t.val)}
+                            className={`py-2 text-xs font-semibold rounded-[12px] border transition-colors cursor-pointer tabular-nums ${
+                              active
+                                ? 'bg-amber-500/18 border-amber-500/50 text-amber-300'
+                                : 'study-glass-well text-zinc-400 hover:text-zinc-100'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-2.5">
                   <button
                     type="button"
                     onClick={() => setStep(1)}
-                    className="py-2.5 px-4 rounded-xl border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 transition"
+                    className="study-glass-well py-2.5 px-4 rounded-[14px] text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
                   >
                     Back
                   </button>
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.98 }}
+                    transition={STUDY_SPRING}
                     onClick={() => setStep(3)}
-                    className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-black font-semibold text-xs hover:bg-emerald-400 transition-all shadow-md shadow-emerald-500/20"
+                    className="flex-1 py-2.5 rounded-[14px] bg-[#FAFAFA] text-[#090A0E] font-semibold text-xs hover:bg-white transition-colors shadow-sm cursor-pointer"
                   >
                     Next: Focus Areas →
-                  </button>
+                  </motion.button>
                 </div>
-              </div>
+              </motion.div>
             )}
 
             {/* Step 3: Priority Focus */}
             {step === 3 && (
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                  Step 3 of 3 · Focus Strategy
-                </span>
-                <h2 className="text-lg font-bold text-white mt-1">Select your Weakest Modules</h2>
+              <motion.div
+                key="step-3"
+                initial={{ opacity: 0, x: 10 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -10 }}
+                transition={STUDY_SPRING}
+              >
+                <div className="flex items-center gap-2.5 mb-1">
+                  <StudySquircle tone="amber" size="sm">
+                    <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+                  </StudySquircle>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 tabular-nums">
+                    Step 3 of 3 · Focus Strategy
+                  </span>
+                </div>
+                <h2 className="text-lg font-bold text-white mt-2">Select your Weakest Modules</h2>
                 <p className="text-xs text-zinc-400 mt-1">
-                  We'll dedicate extra missions and priority diagnostics to these areas.
+                  We&apos;ll dedicate extra missions and priority diagnostics to these areas.
                 </p>
-                <div className="grid grid-cols-2 gap-2 my-5">
+                <div className="grid grid-cols-2 gap-2.5 my-5">
                   {['Writing', 'Speaking', 'Reading', 'Listening', 'Grammar', 'Vocabulary'].map(
-                    (mod) => (
-                      <button
-                        key={mod}
-                        type="button"
-                        onClick={() => toggleWeakArea(mod)}
-                        className={`p-3 rounded-xl border text-xs font-semibold text-left transition-all flex items-center justify-between ${
-                          weakAreas.includes(mod)
-                            ? 'bg-rose-500/10 border-rose-500/60 text-rose-300 shadow-sm'
-                            : 'bg-[#101217] border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        <span>{mod}</span>
-                        <span>{weakAreas.includes(mod) ? '🎯 Priority' : '+'}</span>
-                      </button>
-                    )
+                    (mod) => {
+                      const active = weakAreas.includes(mod);
+                      return (
+                        <motion.button
+                          key={mod}
+                          type="button"
+                          whileTap={{ scale: 0.97 }}
+                          transition={STUDY_SPRING}
+                          onClick={() => toggleWeakArea(mod)}
+                          className={`p-3 rounded-[14px] border text-xs font-semibold text-left transition-colors flex items-center justify-between cursor-pointer ${
+                            active
+                              ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                              : 'study-glass-well text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          <span>{mod}</span>
+                          {active ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-amber-300">
+                              <Check className="w-3 h-3" strokeWidth={2.5} /> Priority
+                            </span>
+                          ) : (
+                            <span className="text-zinc-500">+</span>
+                          )}
+                        </motion.button>
+                      );
+                    }
                   )}
                 </div>
 
                 {errorMsg && (
-                  <div className="mb-4 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs text-center">
+                  <div className="mb-4 p-2.5 rounded-[12px] bg-rose-500/12 border border-rose-500/30 text-rose-300 text-xs text-center">
                     {errorMsg}
                   </div>
                 )}
 
-                <div className="flex gap-2">
+                <div className="flex gap-2.5">
                   <button
                     type="button"
                     onClick={() => setStep(2)}
-                    className="py-2.5 px-4 rounded-xl border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 transition"
+                    className="study-glass-well py-2.5 px-4 rounded-[14px] text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
                   >
                     Back
                   </button>
-                  <button
+                  <motion.button
                     type="button"
+                    whileTap={{ scale: 0.98 }}
+                    transition={STUDY_SPRING}
                     onClick={handleGenerate}
-                    className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-black font-semibold text-xs hover:bg-emerald-400 transition-all shadow-md shadow-emerald-500/20"
+                    className="flex-1 py-2.5 rounded-[14px] bg-[#FAFAFA] text-[#090A0E] font-semibold text-xs hover:bg-white transition-colors shadow-sm cursor-pointer"
                   >
-                    Generate My Personalized Plan 🚀
-                  </button>
+                    Generate My Personalized Plan
+                  </motion.button>
                 </div>
-              </div>
+              </motion.div>
             )}
-          </>
+          </AnimatePresence>
         )}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

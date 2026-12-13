@@ -141,6 +141,54 @@ export interface PlatformAuditLog {
   created_at: string;
 }
 
+export interface OrgTelemetryResponse {
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    plan_tier: 'starter' | 'growth' | 'enterprise' | string;
+    status: 'active' | 'suspended' | string;
+    join_code?: string | null;
+    created_at?: string;
+    owner_email?: string | null;
+    suspension_reason?: string | null;
+    city_branch?: string | null;
+  };
+  seat_adoption: {
+    students_enrolled: number;
+    max_students: number;
+    student_utilization_pct: number;
+    staff_count: number;
+    max_staff: number;
+    active_students_7d: number;
+    adoption_rate_pct: number;
+    health_status: 'healthy' | 'low_usage' | 'at_risk' | 'suspended' | string;
+  };
+  ai_credits: {
+    ai_credits_used: number;
+    ai_credits_limit: number;
+    credits_remaining: number;
+    credits_used_7d: number;
+    avg_daily_burn: number;
+    projected_days_remaining: number | null;
+    estimated_api_cost_usd: number;
+    cost_is_estimate: boolean;
+    module_breakdown: {
+      writing: number;
+      speaking: number;
+      reading: number;
+      listening: number;
+    };
+  };
+  grading_sla: {
+    total_submissions: number;
+    pending_teacher_reviews: number;
+    teacher_verified_count: number;
+    avg_review_turnaround_hours: number | null;
+  };
+  recent_audit_logs: PlatformAuditLog[];
+}
+
 export class SuperAdminApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -373,4 +421,18 @@ export async function listPlatformAuditLogs(params?: {
   if (params?.limit) qs.set('limit', String(params.limit));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return adminRequest(`/api/superadmin/audit-logs${suffix}`);
+}
+
+export async function startOrgInspection(
+  orgId: string,
+  mode: 'read_only' | 'admin_override' = 'read_only'
+): Promise<{ status: string; org_id: string; org_name?: string; mode: string }> {
+  return adminRequest(`/api/superadmin/organizations/${encodeURIComponent(orgId)}/inspect-start`, {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export async function getOrgTelemetryAdmin(orgId: string): Promise<OrgTelemetryResponse> {
+  return adminRequest(`/api/superadmin/organizations/${encodeURIComponent(orgId)}/telemetry`);
 }
