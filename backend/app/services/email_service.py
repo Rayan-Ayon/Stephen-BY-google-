@@ -137,8 +137,17 @@ def verify_smtp_login() -> Dict[str, Any]:
         }
 
 
+def _resolve_frontend_url() -> str:
+    explicit = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    if os.getenv("RENDER"):
+        return "https://stephen-by-google.vercel.app"
+    return "http://localhost:3000"
+
+
 def build_invite_url(token: str) -> str:
-    frontend_url = (os.getenv("FRONTEND_URL") or "http://localhost:3000").strip().rstrip("/")
+    frontend_url = _resolve_frontend_url()
     return f"{frontend_url}/join-org?token={token}"
 
 
@@ -306,7 +315,7 @@ async def send_provisioning_approved_email(
     max_staff: int,
     monthly_ai_credits: int,
 ) -> Dict[str, Any]:
-    frontend_url = (os.getenv("FRONTEND_URL") or "http://localhost:3000").strip().rstrip("/")
+    frontend_url = _resolve_frontend_url()
     workspace_url = f"{frontend_url}/org-space"
     safe_org = html.escape(org_name)
     safe_name = html.escape(recipient_name or recipient_email)
@@ -379,7 +388,7 @@ async def send_sub_admin_added_email(
     display_name: str,
     added_by_email: str,
 ) -> Dict[str, Any]:
-    frontend_url = (os.getenv("FRONTEND_URL") or "http://localhost:3000").strip().rstrip("/")
+    frontend_url = _resolve_frontend_url()
     console_url = f"{frontend_url}/superadmin"
     safe_name = html.escape(display_name or recipient_email)
     safe_adder = html.escape(added_by_email)

@@ -7,7 +7,6 @@ openai
 pydantic
 python-dotenv
 google-genai
-google-generativeai
 sqlalchemy[asyncio]
 greenlet>=3.0.0
 aiosqlite

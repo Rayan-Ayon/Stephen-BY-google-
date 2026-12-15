@@ -430,58 +430,16 @@ export const RayanChatProvider: React.FC<{ children: React.ReactNode; initialEma
           return;
         }
 
-        console.error('[RAYAN_CHAT] Send failed, attempting secondary route:', err);
-
-        // Attempt secondary generic `/api/chat/message` fallback if available
-        try {
-          const response = await fetch(`${API_BASE_URL}/api/chat/message`, {
-            method: 'POST',
-            signal: controller.signal,
-            headers: {
-              'Content-Type': 'application/json',
-              ...getWorkspaceHeaders(),
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({
-              message: outgoingText,
-              session_id: sessionIdToUse,
-              model_preference: options?.model && options.model !== 'auto' ? options.model : undefined,
-            }),
-          });
-
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const data = await response.json();
-
-          const replyContent = data.reply || data.content || data.response || '';
-          const citations = data.citations || extractCitations(replyContent);
-
-          const aiMsg: ChatMessage = {
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: replyContent,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            citations,
-          };
-
-          setMessages((prev) => [...prev, aiMsg]);
-          setHasUnreadResponse(true);
-          if (data.session_id) setCurrentSessionId(data.session_id);
-          loadSessions();
-        } catch (secondErr: any) {
-          if (secondErr?.name === 'AbortError' || controller.signal.aborted) {
-            return;
-          }
-          console.error('[RAYAN_CHAT] Secondary endpoint failed:', secondErr);
-          setChatError({
-            code: errCode || (errStatus === 503 ? 'AI_SERVICE_UNAVAILABLE' : 'NETWORK_ERROR'),
-            status: errStatus || 503,
-            message:
-              err?.message ||
-              'Stephen AI Advisor is temporarily unreachable. Please check your connection and retry.',
-            retryable: true,
-            failedText: outgoingText,
-          });
-        }
+        console.error('[RAYAN_CHAT] Send failed:', err);
+        setChatError({
+          code: errCode || (errStatus === 503 ? 'AI_SERVICE_UNAVAILABLE' : 'NETWORK_ERROR'),
+          status: errStatus || 503,
+          message:
+            err?.message ||
+            'Stephen AI Advisor is temporarily unreachable. Please check your connection and retry.',
+          retryable: true,
+          failedText: outgoingText,
+        });
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;

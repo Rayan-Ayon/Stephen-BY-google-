@@ -1,6 +1,21 @@
-const rawApiUrl = ((import.meta as any).env?.VITE_API_URL || 'http://localhost:8000').trim();
+const PRODUCTION_BACKEND_URL = 'https://stephen-by-google.onrender.com';
 
-export const API_BASE_URL = rawApiUrl.replace(/\/+$/, '');
+function resolveApiBaseUrl(): string {
+  const envUrl = ((import.meta as any).env?.VITE_API_URL || '').trim();
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.hostname &&
+    !['localhost', '127.0.0.1'].includes(window.location.hostname)
+  ) {
+    return PRODUCTION_BACKEND_URL;
+  }
+  return 'http://localhost:8000';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 export const WS_BASE_URL = API_BASE_URL.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
 

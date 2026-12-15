@@ -73,6 +73,16 @@ app.include_router(superadmin.router, prefix="/api/superadmin")
 app.include_router(superadmin.public_router, prefix="/api/public")
 
 
+@app.get("/")
+async def root_status():
+    return {
+        "status": "ok",
+        "service": "Stephen IELTS API",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/api/health")
 async def health_check():
     return {"status": "ok"}

@@ -356,15 +356,16 @@ async def speaking_session_ws(
             cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0, include_thoughts=False)
         return types.LiveConnectConfig(**cfg_kwargs)
 
-    # Initialize debug WAV recorder for audio verification
+    # Initialize debug WAV recorder for audio verification (local debug only)
     debug_wav = None
-    try:
-        debug_wav = wave.open("debug_gemini_audio.wav", "wb")
-        debug_wav.setnchannels(1)
-        debug_wav.setsampwidth(2)
-        debug_wav.setframerate(16000)
-    except Exception as wav_init_err:
-        logger.warning(f"Could not open debug_gemini_audio.wav: {wav_init_err}")
+    if os.getenv("DEBUG_SAVE_AUDIO") == "true":
+        try:
+            debug_wav = wave.open("debug_gemini_audio.wav", "wb")
+            debug_wav.setnchannels(1)
+            debug_wav.setsampwidth(2)
+            debug_wav.setframerate(16000)
+        except Exception as wav_init_err:
+            logger.warning(f"Could not open debug_gemini_audio.wav: {wav_init_err}")
 
     # ── Model fallback loop ───────────────────────────────────────────
     session_opened = False
