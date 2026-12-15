@@ -127,7 +127,7 @@ export function resolveOrgSpaceEntryMode(): {
 }
 
 export function buildSuperAdminInspectUrl(orgId: string): string {
-  return `/org-space?inspect_org=${encodeURIComponent(orgId)}&from=superadmin`;
+  return `/org-space/overview?inspect_org=${encodeURIComponent(orgId)}&from=superadmin`;
 }
 
 export function launchSuperAdminInspection(orgId: string, orgName?: string): void {

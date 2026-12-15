@@ -1,4 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import {
+  addCohortComment,
+  buildAttachmentMetadata,
+  createCohortPost,
+  deleteCohortPost,
+  getCohortBootstrap,
+  getCohortLeaderboards,
+  getCohortMessages,
+  rsvpCohortEvent,
+  sendCohortMessage,
+  toggleCohortLessonComplete,
+  toggleCohortPostLike,
+  togglePinCohortPost,
+  voteCohortPoll,
+} from '../../services/cohortService';
 import {
   CohortAboutInfo,
   CohortAttachment,
@@ -1037,8 +1053,9 @@ export function useCohortState(opts: {
   cohortKey: string;
   cohortName: string;
   userEmail?: string;
+  isEnterprise?: boolean;
 }) {
-  const { cohortKey, cohortName, userEmail } = opts;
+  const { cohortKey, cohortName, userEmail, isEnterprise = false } = opts;
 
   const myDisplayName = useMemo(() => {
     if (!userEmail) return 'You';
@@ -1054,42 +1071,121 @@ export function useCohortState(opts: {
     return myDisplayName.slice(0, 2).toUpperCase() || 'ME';
   }, [myDisplayName]);
 
-  const [posts, setPosts] = useState<CohortPost[]>(INITIAL_POSTS);
-  const [liveSession, setLiveSession] = useState<CohortLiveSession>(INITIAL_LIVE_SESSION);
-  const [courses, setCourses] = useState<CohortCourse[]>(INITIAL_COURSES);
-  const [events, setEvents] = useState<CohortCalendarEvent[]>(INITIAL_CALENDAR_EVENTS);
-  const [members, setMembers] = useState<CohortMember[]>(() =>
-    INITIAL_MEMBERS.map((m) =>
-      m.id === 'stu-me'
-        ? { ...m, name: `${myDisplayName} (You)`, initials: myInitials }
-        : m
-    )
-  );
-  const [threads, setThreads] = useState<CohortDirectThread[]>(INITIAL_THREADS);
+  const normalizedEmail = (userEmail || '').trim().toLowerCase();
 
-  // Sync user label if userEmail arrives async
+  const [loading, setLoading] = useState<boolean>(isEnterprise);
+  const [error, setError] = useState<string | null>(null);
+  const [myRole, setMyRole] = useState<string>('student');
+  const [levels, setLevels] = useState<CohortLevelDefinition[]>(COHORT_LEVELS);
+  const [myStats, setMyStats] = useState<{
+    points_all_time: number;
+    points_30d: number;
+    points_7d: number;
+    level: number;
+    level_title: string;
+  }>({
+    points_all_time: 0,
+    points_30d: 0,
+    points_7d: 0,
+    level: 1,
+    level_title: 'Candidate',
+  });
+  const [posts, setPosts] = useState<CohortPost[]>([]);
+  const [courses, setCourses] = useState<CohortCourse[]>([]);
+  const [events, setEvents] = useState<CohortCalendarEvent[]>([]);
+  const [members, setMembers] = useState<CohortMember[]>([]);
+  const [threads, setThreads] = useState<CohortDirectThread[]>([]);
+  const [liveSession, setLiveSession] = useState<CohortLiveSession | null>(null);
+  const [serverStats, setServerStats] = useState<CohortSummaryStats>(() => buildSummaryStats(0, 0));
+
+  const deriveLiveSession = useCallback((evList: CohortCalendarEvent[]): CohortLiveSession | null => {
+    if (!evList || evList.length === 0) return null;
+    const nowMs = Date.now();
+    const upcoming = evList.find((ev) => {
+      if (ev.starts_at) {
+        return Date.parse(ev.starts_at) >= nowMs - 30 * 60 * 1000;
+      }
+      return true;
+    }) || evList[0];
+
+    const secsUntil = upcoming.starts_at
+      ? Math.max(0, Math.floor((Date.parse(upcoming.starts_at) - nowMs) / 1000))
+      : upcoming.secondsUntilStart ?? 0;
+
+    return {
+      id: upcoming.id,
+      title: upcoming.title,
+      dateTimeLabel: upcoming.dateTimeLabel || `${upcoming.dateIso} · ${upcoming.timeLabel}`,
+      instructorName: upcoming.instructor,
+      secondsUntilStart: secsUntil,
+      meetingUrl: upcoming.meetingLink || '#live-session-room',
+      reminderSet: upcoming.reminderSet,
+      prepTasks:
+        upcoming.prep_checklist && upcoming.prep_checklist.length > 0
+          ? upcoming.prep_checklist
+          : [{ id: 'prep-default', label: upcoming.prepTask || 'Review cohort handouts', completed: false }],
+    };
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    if (!isEnterprise || !cohortKey || cohortKey === 'personal') {
+      setLoading(false);
+      setError(null);
+      setPosts([]);
+      setCourses([]);
+      setEvents([]);
+      setMembers([]);
+      setThreads([]);
+      setLiveSession(null);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getCohortBootstrap(cohortKey, false);
+      setMyRole(res.my_role || 'student');
+      setLevels(res.levels && res.levels.length > 0 ? res.levels : COHORT_LEVELS);
+      if (res.my_stats) setMyStats(res.my_stats);
+      setPosts(res.posts || []);
+      setCourses(res.courses || []);
+      const evs = res.events || [];
+      setEvents(evs);
+      setLiveSession(deriveLiveSession(evs));
+
+      const hydratedMembers = (res.members || []).map((m) => ({
+        ...m,
+        isMe: Boolean(normalizedEmail && m.email && m.email.toLowerCase() === normalizedEmail),
+      }));
+      setMembers(hydratedMembers);
+      setThreads(res.threads || []);
+      if (res.stats) setServerStats(res.stats);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load cohort workspace.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isEnterprise, cohortKey, normalizedEmail, deriveLiveSession]);
+
   useEffect(() => {
-    setMembers((prev) =>
-      prev.map((m) =>
-        m.id === 'stu-me'
-          ? { ...m, name: `${myDisplayName} (You)`, initials: myInitials }
-          : m
-      )
-    );
-  }, [myDisplayName, myInitials]);
+    loadBootstrap();
+  }, [loadBootstrap]);
 
   // Live countdown ticker for Next Live Session
   useEffect(() => {
     const timer = window.setInterval(() => {
-      setLiveSession((prev) => ({
-        ...prev,
-        secondsUntilStart: prev.secondsUntilStart > 0 ? prev.secondsUntilStart - 1 : 0,
-      }));
+      setLiveSession((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          secondsUntilStart: prev.secondsUntilStart > 0 ? prev.secondsUntilStart - 1 : 0,
+        };
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [cohortKey]);
 
-  const togglePostLike = useCallback((postId: string) => {
+  const togglePostLike = useCallback(async (postId: string) => {
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
@@ -1101,9 +1197,20 @@ export function useCohortState(opts: {
         };
       })
     );
-  }, []);
+    try {
+      const res = await toggleCohortPostLike(postId, { orgId: cohortKey });
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === postId ? { ...p, likedByMe: res.liked, likes: res.likes_count } : p
+        )
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update like.');
+      loadBootstrap();
+    }
+  }, [cohortKey, loadBootstrap]);
 
-  const votePoll = useCallback((postId: string, optionId: string) => {
+  const votePoll = useCallback(async (postId: string, optionId: string) => {
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId || !p.attachment || p.attachment.type !== 'poll' || !p.attachment.pollOptions) {
@@ -1126,12 +1233,21 @@ export function useCohortState(opts: {
         };
       })
     );
-  }, []);
+    try {
+      const res = await voteCohortPoll(postId, optionId, { orgId: cohortKey });
+      if (res.post) {
+        setPosts((prev) => prev.map((p) => (p.id === postId ? res.post : p)));
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to submit vote.');
+    }
+  }, [cohortKey]);
 
   const addComment = useCallback(
-    (postId: string, body: string) => {
+    async (postId: string, body: string) => {
       const clean = body.trim();
       if (!clean) return;
+      const tempId = `c-temp-${Date.now()}`;
       setPosts((prev) =>
         prev.map((p) => {
           if (p.id !== postId) return p;
@@ -1140,12 +1256,13 @@ export function useCohortState(opts: {
             comments: [
               ...p.comments,
               {
-                id: `c-${Date.now()}`,
-                authorId: 'stu-me',
+                id: tempId,
+                authorId: 'me',
+                authorEmail: normalizedEmail,
                 authorName: myDisplayName,
                 authorInitials: myInitials,
-                role: 'student',
-                levelLabel: 'Level 4 · Band 7.0',
+                role: myRole === 'owner' || myRole === 'teacher' ? 'instructor' : 'student',
+                levelLabel: `Level ${myStats.level} · ${myStats.level_title}`,
                 body: clean,
                 createdAtLabel: 'Just now',
                 upvotes: 0,
@@ -1154,82 +1271,162 @@ export function useCohortState(opts: {
           };
         })
       );
-      setMembers((prev) =>
-        prev.map((m) =>
-          m.id === 'stu-me'
-            ? {
-                ...m,
-                pointsAllTime: m.pointsAllTime + 5,
-                points30d: m.points30d + 5,
-                points7d: m.points7d + 5,
-              }
-            : m
-        )
-      );
+      try {
+        const res = await addCohortComment(postId, clean, { orgId: cohortKey });
+        setPosts((prev) =>
+          prev.map((p) => {
+            if (p.id !== postId) return p;
+            return {
+              ...p,
+              comments: p.comments.map((c) => (c.id === tempId ? res.comment : c)),
+            };
+          })
+        );
+      } catch (err: any) {
+        toast.error(err?.message || 'Unable to post comment.');
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? { ...p, comments: p.comments.filter((c) => c.id !== tempId) }
+              : p
+          )
+        );
+      }
     },
-    [myDisplayName, myInitials]
+    [cohortKey, myDisplayName, myInitials, myRole, myStats.level, myStats.level_title, normalizedEmail]
   );
 
   const createPost = useCallback(
-    (input: {
+    async (input: {
       title: string;
       body: string;
       category: CohortPostCategory;
       attachment?: CohortAttachment;
     }) => {
-      const newPost: CohortPost = {
-        id: `post-${Date.now()}`,
-        authorId: 'stu-me',
+      const tempId = `post-temp-${Date.now()}`;
+      const optimistic: CohortPost = {
+        id: tempId,
+        authorId: 'me',
+        authorEmail: normalizedEmail,
         authorName: myDisplayName,
         authorInitials: myInitials,
-        role: 'student',
-        levelLabel: 'Level 4 · Band 7.0',
+        role: myRole === 'owner' || myRole === 'teacher' ? 'instructor' : 'student',
+        levelLabel: `Level ${myStats.level} · ${myStats.level_title}`,
         category: input.category,
         title: input.title.trim(),
         body: input.body.trim(),
         createdAtLabel: 'Just now',
         timestampMs: Date.now(),
         isPinned: false,
-        likes: 1,
-        likedByMe: true,
+        likes: 0,
+        likedByMe: false,
         attachment: input.attachment && input.attachment.type !== 'none' ? input.attachment : undefined,
         comments: [],
       };
-      setPosts((prev) => [newPost, ...prev]);
-      setMembers((prev) =>
-        prev.map((m) =>
-          m.id === 'stu-me'
-            ? {
-                ...m,
-                pointsAllTime: m.pointsAllTime + 15,
-                points30d: m.points30d + 15,
-                points7d: m.points7d + 15,
-              }
-            : m
-        )
-      );
-      return newPost;
+      setPosts((prev) => [optimistic, ...prev]);
+
+      try {
+        const attFields = buildAttachmentMetadata(input.attachment);
+        const res = await createCohortPost(
+          {
+            title: input.title.trim(),
+            body: input.body.trim(),
+            category: input.category,
+            ...attFields,
+          },
+          { orgId: cohortKey }
+        );
+        setPosts((prev) => prev.map((p) => (p.id === tempId ? res.post : p)));
+        return res.post;
+      } catch (err: any) {
+        toast.error(err?.message || 'Unable to publish post.');
+        setPosts((prev) => prev.filter((p) => p.id !== tempId));
+        return null;
+      }
     },
-    [myDisplayName, myInitials]
+    [cohortKey, myDisplayName, myInitials, myRole, myStats.level, myStats.level_title, normalizedEmail]
   );
 
-  const togglePrepTask = useCallback((taskId: string) => {
-    setLiveSession((prev) => ({
-      ...prev,
-      prepTasks: prev.prepTasks.map((t) =>
-        t.id === taskId ? { ...t, completed: !t.completed } : t
-      ),
-    }));
-  }, []);
+  const deletePost = useCallback(async (postId: string) => {
+    const snapshot = posts;
+    setPosts((prev) => prev.filter((p) => p.id !== postId));
+    try {
+      await deleteCohortPost(postId, { orgId: cohortKey });
+      toast.success('Post deleted.');
+    } catch (err: any) {
+      setPosts(snapshot);
+      toast.error(err?.message || 'Unable to delete post.');
+    }
+  }, [cohortKey, posts]);
 
-  const toggleSessionReminder = useCallback(() => {
-    setLiveSession((prev) => ({
-      ...prev,
-      reminderSet: !prev.reminderSet,
-    }));
-  }, []);
+  const togglePinPost = useCallback(async (postId: string) => {
+    try {
+      const res = await togglePinCohortPost(postId, undefined, { orgId: cohortKey });
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, isPinned: res.is_pinned } : p))
+      );
+      toast.success(res.is_pinned ? 'Post pinned.' : 'Post unpinned.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update pin state.');
+    }
+  }, [cohortKey]);
 
-  const toggleLessonComplete = useCallback((courseId: string, lessonId: string) => {
+  const togglePrepTask = useCallback(async (taskId: string) => {
+    if (!liveSession) return;
+    setLiveSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            prepTasks: prev.prepTasks.map((t) =>
+              t.id === taskId ? { ...t, completed: !t.completed } : t
+            ),
+          }
+        : null
+    );
+    try {
+      const res = await rsvpCohortEvent(
+        liveSession.id,
+        { toggle_prep_id: taskId },
+        { orgId: cohortKey }
+      );
+      setEvents((prev) =>
+        prev.map((ev) =>
+          ev.id === liveSession.id
+            ? {
+                ...ev,
+                prep_checklist: ev.prep_checklist?.map((t) => ({
+                  ...t,
+                  completed: res.prep_completed_ids.includes(t.id),
+                })),
+              }
+            : ev
+        )
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to save prep checklist.');
+    }
+  }, [cohortKey, liveSession]);
+
+  const toggleSessionReminder = useCallback(async () => {
+    if (!liveSession) return;
+    setLiveSession((prev) => (prev ? { ...prev, reminderSet: !prev.reminderSet } : null));
+    try {
+      const res = await rsvpCohortEvent(
+        liveSession.id,
+        { toggle_reminder: true },
+        { orgId: cohortKey }
+      );
+      setEvents((prev) =>
+        prev.map((ev) =>
+          ev.id === liveSession.id ? { ...ev, reminderSet: res.reminder_set } : ev
+        )
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update reminder.');
+    }
+  }, [cohortKey, liveSession]);
+
+  const toggleLessonComplete = useCallback(async (courseId: string, lessonId: string) => {
     setCourses((prev) =>
       prev.map((course) => {
         if (course.id !== courseId) return course;
@@ -1244,62 +1441,164 @@ export function useCohortState(opts: {
         };
       })
     );
-  }, []);
+    try {
+      const res = await toggleCohortLessonComplete(lessonId, { orgId: cohortKey });
+      setCourses((prev) =>
+        prev.map((course) => {
+          if (course.id !== courseId) return course;
+          return {
+            ...course,
+            modules: course.modules.map((mod) => ({
+              ...mod,
+              lessons: mod.lessons.map((les) =>
+                les.id === lessonId ? { ...les, completed: res.completed } : les
+              ),
+            })),
+          };
+        })
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to save lesson progress.');
+      loadBootstrap();
+    }
+  }, [cohortKey, loadBootstrap]);
 
-  const toggleEventRsvp = useCallback((eventId: string) => {
+  const toggleEventRsvp = useCallback(async (eventId: string) => {
     setEvents((prev) =>
       prev.map((ev) => (ev.id === eventId ? { ...ev, rsvped: !ev.rsvped } : ev))
     );
-  }, []);
+    try {
+      const res = await rsvpCohortEvent(eventId, { toggle_rsvp: true }, { orgId: cohortKey });
+      setEvents((prev) =>
+        prev.map((ev) => (ev.id === eventId ? { ...ev, rsvped: res.rsvped } : ev))
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update RSVP.');
+    }
+  }, [cohortKey]);
 
-  const toggleEventReminder = useCallback((eventId: string) => {
+  const toggleEventReminder = useCallback(async (eventId: string) => {
     setEvents((prev) =>
       prev.map((ev) =>
         ev.id === eventId ? { ...ev, reminderSet: !ev.reminderSet } : ev
       )
     );
-  }, []);
+    try {
+      const res = await rsvpCohortEvent(eventId, { toggle_reminder: true }, { orgId: cohortKey });
+      setEvents((prev) =>
+        prev.map((ev) =>
+          ev.id === eventId ? { ...ev, reminderSet: res.reminder_set } : ev
+        )
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update reminder.');
+    }
+  }, [cohortKey]);
+
+  const toggleEventPrepTask = useCallback(async (eventId: string, prepId: string) => {
+    setEvents((prev) =>
+      prev.map((ev) =>
+        ev.id === eventId
+          ? {
+              ...ev,
+              prep_checklist: ev.prep_checklist?.map((t) =>
+                t.id === prepId ? { ...t, completed: !t.completed } : t
+              ),
+            }
+          : ev
+      )
+    );
+    try {
+      const res = await rsvpCohortEvent(eventId, { toggle_prep_id: prepId }, { orgId: cohortKey });
+      setEvents((prev) =>
+        prev.map((ev) =>
+          ev.id === eventId
+            ? {
+                ...ev,
+                prep_checklist: ev.prep_checklist?.map((t) => ({
+                  ...t,
+                  completed: res.prep_completed_ids.includes(t.id),
+                })),
+              }
+            : ev
+        )
+      );
+      if (liveSession && liveSession.id === eventId) {
+        setLiveSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                prepTasks: prev.prepTasks.map((t) => ({
+                  ...t,
+                  completed: res.prep_completed_ids.includes(t.id),
+                })),
+              }
+            : null
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to update prep item.');
+    }
+  }, [cohortKey, liveSession]);
 
   const openOrCreateThreadForMember = useCallback((member: CohortMember) => {
-    let resolvedId = '';
+    const emailKey = (member.email || member.id).toLowerCase();
+    const targetId = `dm-${emailKey}`;
     setThreads((prev) => {
-      const existing = prev.find((t) => t.participantId === member.id);
+      const existing = prev.find(
+        (t) => t.id === targetId || (member.email && t.participantEmail?.toLowerCase() === emailKey)
+      );
       if (existing) {
-        resolvedId = existing.id;
         return prev.map((t) =>
           t.id === existing.id ? { ...t, unreadCount: 0 } : t
         );
       }
       const created: CohortDirectThread = {
-        id: `dm-${member.id}`,
+        id: targetId,
         participantId: member.id,
+        participantUserId: member.user_id,
+        participantEmail: member.email,
         participantName: member.name.replace(/\s+\(You\)$/, ''),
         participantInitials: member.initials,
         participantRole: member.role,
         participantSubtitle:
-          member.role === 'instructor'
+          member.role === 'instructor' || member.role === 'admin'
             ? member.bandLabel
             : `Level ${member.level} · ${member.bandLabel}`,
         isOnline: member.isOnline,
         unreadCount: 0,
         messages: [],
       };
-      resolvedId = created.id;
       return [created, ...prev];
     });
-    return resolvedId || `dm-${member.id}`;
-  }, []);
+    if (member.email) {
+      getCohortMessages(member.email, { orgId: cohortKey }).catch(() => {});
+    }
+    return targetId;
+  }, [cohortKey]);
 
   const markThreadRead = useCallback((threadId: string) => {
+    const target = threads.find((t) => t.id === threadId);
     setThreads((prev) =>
       prev.map((t) => (t.id === threadId ? { ...t, unreadCount: 0 } : t))
     );
-  }, []);
+    if (target?.participantEmail && target.unreadCount > 0) {
+      getCohortMessages(target.participantEmail, { orgId: cohortKey }).catch(() => {});
+    }
+  }, [cohortKey, threads]);
 
   const sendDirectMessage = useCallback(
-    (threadId: string, body: string) => {
+    async (threadId: string, body: string) => {
       const clean = body.trim();
       if (!clean) return;
+      const targetThread = threads.find((t) => t.id === threadId);
+      const recipEmail = targetThread?.participantEmail;
+      if (!recipEmail) {
+        toast.error('Recipient email unavailable for this member.');
+        return;
+      }
+
+      const tempId = `dm-temp-${Date.now()}`;
       setThreads((prev) =>
         prev.map((t) =>
           t.id === threadId
@@ -1309,8 +1608,8 @@ export function useCohortState(opts: {
                 messages: [
                   ...t.messages,
                   {
-                    id: `dm-msg-${Date.now()}`,
-                    senderId: 'stu-me',
+                    id: tempId,
+                    senderId: 'me',
                     senderName: myDisplayName,
                     senderInitials: myInitials,
                     isMe: true,
@@ -1322,8 +1621,46 @@ export function useCohortState(opts: {
             : t
         )
       );
+
+      try {
+        const res = await sendCohortMessage(
+          {
+            recipient_email: recipEmail,
+            recipient_id: targetThread?.participantUserId,
+            body: clean,
+          },
+          { orgId: cohortKey }
+        );
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadId
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) => (m.id === tempId ? res.message : m)),
+                }
+              : t
+          )
+        );
+      } catch (err: any) {
+        toast.error(err?.message || 'Unable to send direct message.');
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === threadId
+              ? { ...t, messages: t.messages.filter((m) => m.id !== tempId) }
+              : t
+          )
+        );
+      }
     },
-    [myDisplayName, myInitials]
+    [cohortKey, myDisplayName, myInitials, threads]
+  );
+
+  const loadLeaderboardScope = useCallback(
+    async (scope: 'batch' | 'institute') => {
+      if (!isEnterprise || !cohortKey || cohortKey === 'personal') return null;
+      return getCohortLeaderboards(scope, { orgId: cohortKey });
+    },
+    [cohortKey, isEnterprise]
   );
 
   const unreadMessagesCount = useMemo(
@@ -1331,13 +1668,20 @@ export function useCohortState(opts: {
     [threads]
   );
 
-  const tasksDone = liveSession.prepTasks.filter((t) => t.completed).length + 3;
-  const tasksTotal = liveSession.prepTasks.length + 2;
-
-  const summaryStats = useMemo(
-    () => buildSummaryStats(tasksDone, tasksTotal),
-    [tasksDone, tasksTotal]
-  );
+  const summaryStats = useMemo(() => {
+    const allLessons = courses.flatMap((c) => c.modules.flatMap((m) => m.lessons));
+    const doneLessons = allLessons.filter((l) => l.completed).length;
+    const totalLessons = allLessons.length;
+    return {
+      ...serverStats,
+      tasksDone: totalLessons > 0 ? doneLessons : serverStats.tasksDone,
+      tasksTotal: totalLessons > 0 ? totalLessons : serverStats.tasksTotal,
+      weeklyGoalPercent:
+        totalLessons > 0
+          ? Math.round((doneLessons / Math.max(1, totalLessons)) * 100)
+          : serverStats.weeklyGoalPercent,
+    };
+  }, [courses, serverStats]);
 
   const monogram = useMemo(() => {
     const words = cohortName.trim().split(/\s+/).filter(Boolean);
@@ -1346,8 +1690,14 @@ export function useCohortState(opts: {
   }, [cohortName]);
 
   return {
+    loading,
+    error,
+    reload: loadBootstrap,
     myDisplayName,
     myInitials,
+    myRole,
+    myStats,
+    levels,
     monogram,
     posts,
     liveSession,
@@ -1361,13 +1711,17 @@ export function useCohortState(opts: {
     votePoll,
     addComment,
     createPost,
+    deletePost,
+    togglePinPost,
     togglePrepTask,
     toggleSessionReminder,
     toggleLessonComplete,
     toggleEventRsvp,
     toggleEventReminder,
+    toggleEventPrepTask,
     openOrCreateThreadForMember,
     markThreadRead,
     sendDirectMessage,
+    loadLeaderboardScope,
   };
 }

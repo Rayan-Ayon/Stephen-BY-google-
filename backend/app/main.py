@@ -13,7 +13,7 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import videos, ai_features, recent_videos, auth, ielts, speaking, chatbot, writing_studio, study_plan, overview, org, superadmin
+from app.api.routes import videos, ai_features, recent_videos, auth, ielts, speaking, chatbot, writing_studio, study_plan, overview, org, superadmin, cohort
 from app.db.session import init_db, backfill_user_email
 
 logging.basicConfig(
@@ -69,6 +69,7 @@ app.include_router(study_plan.router, prefix="/api/study-plan")
 app.include_router(study_plan.router, prefix="/study-plan")
 app.include_router(overview.router)
 app.include_router(org.router, prefix="/api/org")
+app.include_router(cohort.router, prefix="/api/cohort")
 app.include_router(superadmin.router, prefix="/api/superadmin")
 app.include_router(superadmin.public_router, prefix="/api/public")
 

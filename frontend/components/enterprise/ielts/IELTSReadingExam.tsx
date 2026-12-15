@@ -4,13 +4,12 @@ import IELTSLobbyCard from './IELTSLobbyCard';
 import IELTSExitModal from './IELTSExitModal';
 import IeltsExamOptionsModal from '../../exam/IeltsExamOptionsModal';
 import { supabase } from '../../../supabaseClient';
-import { getWorkspaceScopedStorageKey } from '@/workspaceContext';
+import { getActiveWorkspaceTag, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import DynamicRightPanel, { type DynamicQuestion } from './DynamicRightPanel';
 import ReadingExamResultsView from './results/ReadingExamResultsView';
 import { generateExamResultsPayload } from './results/readingResultsGenerator';
 import type { ExamResultsPayload } from './results/readingResultsTypes';
 import { getSnippetQuestionsForExam, getSnippetAnswersKey, CAMBRIDGE_PASSAGE_TITLES } from './data/cambridgeQuestionSnippets';
-import { recordExamAttempt } from '@/lib/telemetryEgress';
 import {
     recordPartPracticeAttempt,
     setActivePartPracticeContext,
@@ -1567,37 +1566,68 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         }
 
         const examTitle = `Cambridge ${bookNumber} ${isGeneralExam ? '(GT) ' : ''}— Test ${testNumber}`;
+        const readingTestId = `cambridge-${bookNumber}-${isGeneralExam ? 'gt-' : ''}test-${testNumber}`;
+        const generatedUuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+            ? crypto.randomUUID()
+            : null;
+        const localAttemptId = generatedUuid || `rd-${Date.now()}`;
+        payload.attemptId = localAttemptId;
 
-        // Record attempt to Supabase telemetry egress pipeline (public.exam_attempts)
-        recordExamAttempt({
-            testId: `cambridge-${bookNumber}-${isGeneralExam ? 'gt-' : ''}test-${testNumber}`,
-            module: 'reading',
-            title: examTitle,
-            category: isGeneralExam ? 'general' : 'academic',
-            bandScore: payload.bandScore,
-            correctCount: payload.correctCount,
-            totalQuestions: 40,
-            timeSpentSeconds: timeSpentSecs,
-            answersPayload: userAnswersPayload,
-            bookNumber,
-            testNumber,
-            sourceType: 'cambridge',
-        }).then((attemptData) => {
-            if (attemptData?.id) {
-                payload.attemptId = attemptData.id;
-                try {
-                    supabase.auth.getSession().then(({ data: { session } }) => {
-                        const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
+        // Persist exactly ONE row to Supabase exam_attempts (with user_email, time_spent_seconds, workspace fields)
+        supabase.auth.getSession().then(async ({ data: { session } }) => {
+            const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
+            try {
+                localStorage.setItem(getWorkspaceScopedStorageKey('reading_results_' + userPrefix + sessionId), JSON.stringify(payload));
+                localStorage.setItem(getWorkspaceScopedStorageKey('latest_reading_results_' + userPrefix), JSON.stringify(payload));
+            } catch {}
+
+            if (!session?.user?.id) return;
+
+            const wsTag = getActiveWorkspaceTag();
+            const rowToInsert: Record<string, any> = {
+                ...(generatedUuid ? { id: generatedUuid } : {}),
+                user_id: session.user.id,
+                user_email: candidateEmail ?? session.user.email ?? null,
+                student_name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Candidate Scholar',
+                test_id: readingTestId,
+                module: 'reading',
+                title: examTitle,
+                category: isGeneralExam ? 'general' : 'academic',
+                source_type: sourceType || 'cambridge',
+                book_number: Number(bookNumber),
+                test_number: Number(testNumber),
+                band_score: Number(payload.bandScore),
+                correct_count: payload.correctCount || 0,
+                total_questions: 40,
+                time_spent_seconds: Math.max(1, timeSpentSecs),
+                answers_payload: userAnswersPayload,
+                status: 'completed',
+                org_id: wsTag.org_id,
+                workspace_scope: wsTag.workspace_scope,
+                created_at: new Date().toISOString(),
+            };
+
+            try {
+                const { data: attemptData, error: insertErr } = await (supabase as any)
+                    .from('exam_attempts')
+                    .insert([rowToInsert])
+                    .select('id')
+                    .maybeSingle();
+                if (insertErr) {
+                    console.warn('[IELTSReadingExam] Supabase attempt record note:', insertErr.message || insertErr);
+                } else if (attemptData?.id) {
+                    payload.attemptId = attemptData.id;
+                    try {
                         localStorage.setItem(getWorkspaceScopedStorageKey('reading_results_' + userPrefix + sessionId), JSON.stringify(payload));
                         localStorage.setItem(getWorkspaceScopedStorageKey('latest_reading_results_' + userPrefix), JSON.stringify(payload));
-                    });
-                } catch {}
+                    } catch {}
+                }
+            } catch (err) {
+                console.warn('[IELTSReadingExam] Supabase attempt record note:', err);
             }
-        }).catch((err) => {
-            console.warn('[IELTSReadingExam] Supabase attempt record note:', err);
         });
 
-        // Record attempt in IELTS history
+        // Record attempt in local IELTS history cache without firing a duplicate DB insert
         if (simulation) {
             simulation.onComplete({
                 skill: 'reading',
@@ -1609,10 +1639,13 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
         } else {
             setScore(payload.correctCount);
             addAttempt({
-                id: Date.now(),
+                id: localAttemptId,
                 skill: 'reading',
                 module: 'reading',
                 title: examTitle,
+                test_id: readingTestId,
+                category: isGeneralExam ? 'general' : 'academic',
+                source_type: sourceType || 'cambridge',
                 book_number: bookNumber,
                 test_number: testNumber,
                 answers_payload: userAnswersPayload,
@@ -1620,9 +1653,10 @@ const IELTSReadingExam: React.FC<IELTSReadingExamProps> = ({
                 band: payload.bandScore,
                 score: payload.correctCount,
                 timeSpent: Math.max(1, Math.round(timeSpentSecs / 60)),
+                timeSpentSeconds: Math.max(1, timeSpentSecs),
                 criteria: [],
                 date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-            });
+            }, { skipRemoteSync: true });
         }
 
         // 1. Intercept and trigger immediate full-screen transition overlay

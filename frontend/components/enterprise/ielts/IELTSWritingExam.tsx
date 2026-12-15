@@ -352,36 +352,6 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             const token = session?.access_token;
 
             const wsTag = getActiveWorkspaceTag();
-            // ── Insert submission row ──
-            const { data: submission, error: subError } = await (supabase as any)
-                .from('writing_submissions')
-                .insert({
-                    user_id: session?.user?.id ?? null,
-                    user_email: candidateEmail ?? session?.user?.email ?? null,
-                    source_type: sourceType,
-                    book_or_set_number: bookNumber,
-                    test_number: testNumber,
-                    module_type: moduleType,
-                    task1_prompt: showT1 ? t1Prompt : null,
-                    task1_response: showT1 ? t1Text || null : null,
-                    task1_word_count: showT1 ? t1WordCount : null,
-                    task2_prompt: showT2 ? t2Prompt : null,
-                    task2_response: showT2 ? t2Text || null : null,
-                    task2_word_count: showT2 ? t2WordCount : null,
-                    overall_band: null,
-                    evaluation: {},
-                    org_id: wsTag.org_id,
-                    workspace_scope: wsTag.workspace_scope,
-                })
-                .select('id')
-                .single();
-
-            if (subError) {
-                console.error('Failed to save submission:', subError);
-                throw new Error('Could not save submission');
-            }
-            setSubmissionId(submission.id);
-
             const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate`, {
                 method: 'POST',
                 headers: {
@@ -401,7 +371,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     taskType: showT1 && showT2 ? 'full_mock' : showT1 ? 'task_1' : 'task_2',
                     task1MinWords: 150,
                     task2MinWords: 250,
-                    submissionId: submission.id,
+                    submissionId: null,
                     org_id: wsTag.org_id,
                     workspace_scope: wsTag.workspace_scope,
                 }),
@@ -520,7 +490,10 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
             };
             const examId = `c${String(bookNumber).padStart(2, '0')}_w_t${String(testNumber).padStart(2, '0')}`;
-            const attemptId = submission?.id || `wri-${Date.now()}`;
+            const generatedWritingUuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+                ? crypto.randomUUID()
+                : null;
+            let attemptId = generatedWritingUuid || `wri-${Date.now()}`;
 
             const unifiedAttemptRecord = {
                 id: attemptId,
@@ -615,36 +588,52 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 return;
             }
 
-            // 1. Persist to Supabase exam_attempts (module = 'writing')
+            // 1. Insert canonical scored row into Supabase writing_submissions (NO duplicate exam_attempts write)
+            const evaluationToPersist = {
+                ...unifiedAttemptRecord.evaluation,
+                time_spent_seconds: totalElapsedSeconds,
+                time_spent_minutes: timeSpent,
+            };
             if (session?.user?.id) {
                 try {
-                    await (supabase as any).from('exam_attempts').insert({
-                        id: attemptId,
-                        user_id: session.user.id,
-                        user_email: candidateEmail ?? session.user.email ?? null,
-                        module: 'writing',
-                        category: moduleType,
-                        title: `Cambridge ${bookNumber} · Writing Test ${String(testNumber).padStart(2, '0')}`,
-                        test_id: examId,
-                        book_number: Number(bookNumber),
-                        test_number: Number(testNumber),
-                        band_score: computedOverall,
-                        status: 'COMPLETED',
-                        time_spent_seconds: totalElapsedSeconds,
-                        answers_payload: unifiedAttemptRecord,
-                        ai_evaluation: unifiedAttemptRecord.evaluation,
-                        org_id: wsTag.org_id,
-                        workspace_scope: wsTag.workspace_scope,
-                        created_at: new Date().toISOString(),
-                    });
-                } catch (attErr) {
-                    console.warn('[WritingExam] exam_attempts insert warning:', attErr);
+                    const { data: insertedSub, error: subInsertErr } = await (supabase as any)
+                        .from('writing_submissions')
+                        .insert({
+                            ...(generatedWritingUuid ? { id: generatedWritingUuid } : {}),
+                            user_id: session.user.id,
+                            user_email: candidateEmail ?? session.user.email ?? null,
+                            source_type: sourceType,
+                            book_or_set_number: bookNumber,
+                            test_number: testNumber,
+                            module_type: moduleType,
+                            task1_prompt: showT1 ? t1Prompt : null,
+                            task1_response: showT1 ? t1Text || null : null,
+                            task1_word_count: showT1 ? t1WordCount : null,
+                            task2_prompt: showT2 ? t2Prompt : null,
+                            task2_response: showT2 ? t2Text || null : null,
+                            task2_word_count: showT2 ? t2WordCount : null,
+                            overall_band: computedOverall,
+                            evaluation: evaluationToPersist,
+                            org_id: wsTag.org_id,
+                            workspace_scope: wsTag.workspace_scope,
+                        })
+                        .select('id')
+                        .maybeSingle();
+
+                    if (subInsertErr) {
+                        console.warn('[WritingExam] writing_submissions insert warning:', subInsertErr);
+                    } else if (insertedSub?.id) {
+                        attemptId = insertedSub.id;
+                        unifiedAttemptRecord.id = insertedSub.id;
+                        setSubmissionId(insertedSub.id);
+                    }
+                } catch (subErr) {
+                    console.warn('[WritingExam] writing_submissions insert warning:', subErr);
                 }
             }
 
             // 2. Persist to user-scoped localStorage and dispatch custom event
             try {
-                const { data: { session } } = await supabase.auth.getSession();
                 const writingStorageKey = getWorkspaceScopedStorageKey(
                     session?.user?.id
                         ? `stephen_${session.user.id}_writing_attempts`
@@ -659,39 +648,28 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 console.warn('[WritingExam] localStorage history warning:', storeErr);
             }
 
-            // 3. Update Supabase writing_submissions row with full evaluation
-            try {
-                await (supabase as any)
-                    .from('writing_submissions')
-                    .update({
-                        overall_band: computedOverall,
-                        evaluation: unifiedAttemptRecord.evaluation,
-                    })
-                    .eq('id', attemptId);
-            } catch (subUpdateErr) {
-                console.warn('[WritingExam] writing_submissions update warning:', subUpdateErr);
-            }
-
-            // 4. Update unified client store for immediate UI reactivity
+            // 3. Update unified client localStorage cache for immediate UI reactivity (skip duplicate DB sync)
             addAttempt({
-                id: attemptId,
+                id: `writing-${attemptId}`,
                 skill: 'writing',
                 module: 'writing',
                 band: computedOverall,
                 taskType: showT1 && showT2 ? 'full_mock' : showT1 ? 'task1' : 'task2',
                 timeSpent,
+                timeSpentSeconds: totalElapsedSeconds,
                 book_number: Number(bookNumber),
                 test_number: Number(testNumber),
+                is_general: moduleType === 'general',
                 title: `Cambridge ${bookNumber} · Writing Test ${String(testNumber).padStart(2, '0')}`,
                 evaluation_payload_json: unifiedAttemptRecord,
                 tasks_data: unifiedAttemptRecord.tasks_data,
-                evaluation: unifiedAttemptRecord.evaluation,
+                evaluation: evaluationToPersist,
                 criteria: [
                     ...(evalResult.task1 ? [{ label: 'Task 1', band: evalResult.task1.band }] : []),
                     ...(evalResult.task2 ? [{ label: 'Task 2', band: evalResult.task2.band }] : []),
                 ],
                 date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-            });
+            }, { skipRemoteSync: true });
 
             setIsSubmitting(false);
             setTestState('completed');
@@ -700,6 +678,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 console.error('Evaluation blocked or AI service unavailable:', err);
                 toast.error(err?.message || 'Evaluation service unavailable. Please try again.');
                 setIsSubmitting(false);
+                setTestState('active');
                 return;
             }
             console.error('Gemini evaluation failed, falling back to local grading:', err);
@@ -752,7 +731,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                 date: new Date().toLocaleString(),
             });
 
-            const fbId = submissionId || `wri-${Date.now()}`;
+            let fbId = submissionId || `wri-${Date.now()}`;
             const examId = `c${String(bookNumber).padStart(2, '0')}_w_t${String(testNumber).padStart(2, '0')}`;
             const totalElapsedSeconds = Math.max(1, timeLimit - seconds);
             const formatDuration = (secs: number) => {
@@ -778,6 +757,8 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     overallBand,
                     task1: t1Result,
                     task2: t2Result,
+                    time_spent_seconds: totalElapsedSeconds,
+                    time_spent_minutes: timeSpent,
                 },
                 tasks_data: {
                     task1: {
@@ -854,6 +835,36 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
 
             try {
                 const { data: { session } } = await supabase.auth.getSession();
+                const wsTag = getActiveWorkspaceTag();
+                if (session?.user?.id) {
+                    const { data: insertedSub } = await (supabase as any)
+                        .from('writing_submissions')
+                        .insert({
+                            user_id: session.user.id,
+                            user_email: candidateEmail ?? session.user.email ?? null,
+                            source_type: sourceType,
+                            book_or_set_number: bookNumber,
+                            test_number: testNumber,
+                            module_type: moduleType,
+                            task1_prompt: showT1 ? t1Prompt : null,
+                            task1_response: showT1 ? t1Text || null : null,
+                            task1_word_count: showT1 ? t1WordCount : null,
+                            task2_prompt: showT2 ? t2Prompt : null,
+                            task2_response: showT2 ? t2Text || null : null,
+                            task2_word_count: showT2 ? t2WordCount : null,
+                            overall_band: overallBand,
+                            evaluation: fbAttemptRecord.evaluation,
+                            org_id: wsTag.org_id,
+                            workspace_scope: wsTag.workspace_scope,
+                        })
+                        .select('id')
+                        .maybeSingle();
+                    if (insertedSub?.id) {
+                        fbId = insertedSub.id;
+                        fbAttemptRecord.id = insertedSub.id;
+                        setSubmissionId(insertedSub.id);
+                    }
+                }
                 const writingStorageKey = getWorkspaceScopedStorageKey(
                     session?.user?.id
                         ? `stephen_${session.user.id}_writing_attempts`
@@ -867,14 +878,16 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
             } catch (e) {}
 
             addAttempt({
-                id: fbId,
+                id: `writing-${fbId}`,
                 skill: 'writing',
                 module: 'writing',
                 band: overallBand,
                 taskType: showT1 && showT2 ? 'full_mock' : showT1 ? 'task1' : 'task2',
                 timeSpent,
+                timeSpentSeconds: totalElapsedSeconds,
                 book_number: Number(bookNumber),
                 test_number: Number(testNumber),
+                is_general: moduleType === 'general',
                 title: `Cambridge ${bookNumber} · Writing Test ${String(testNumber).padStart(2, '0')}`,
                 evaluation_payload_json: fbAttemptRecord,
                 tasks_data: fbAttemptRecord.tasks_data,
@@ -884,7 +897,7 @@ const IELTSWritingExam: React.FC<IELTSWritingExamProps> = ({
                     ...(t2Result ? [{ label: 'Task 2', band: t2Result.band }] : []),
                 ],
                 date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-            });
+            }, { skipRemoteSync: true });
 
             setIsSubmitting(false);
             setTestState('completed');

@@ -26,7 +26,16 @@ import {
 import { toast } from 'sonner';
 import { supabase, POST_AUTH_REDIRECT_KEY } from '../supabaseClient';
 import { useAuth } from '../authContext';
-import { launchSuperAdminInspection } from '../utils/superAdminInspect';
+import {
+  buildSuperAdminInspectUrl,
+  launchSuperAdminInspection,
+} from '../utils/superAdminInspect';
+import {
+  AppLink,
+  SUPERADMIN_TABS,
+  navigateTo,
+  usePathSubTab,
+} from '../utils/appRoutes';
 import {
   addSubAdmin,
   assignStudentToOrg,
@@ -71,6 +80,14 @@ type AdminTab =
   | 'admins'
   | 'audit_logs';
 
+type SuperAdminRouteSlug = (typeof SUPERADMIN_TABS)[number];
+
+const tabToSlug = (tab: AdminTab): SuperAdminRouteSlug =>
+  tab === 'audit_logs' ? 'audit-logs' : tab;
+
+const slugToTab = (slug: SuperAdminRouteSlug): AdminTab =>
+  slug === 'audit-logs' ? 'audit_logs' : slug;
+
 export const SuperAdminView: React.FC = () => {
   const { isAuthenticated, isLoading: authLoading, userEmail, signOut } = useAuth();
 
@@ -82,7 +99,21 @@ export const SuperAdminView: React.FC = () => {
   const [forbiddenMessage, setForbiddenMessage] = useState<string>('');
   const [me, setMe] = useState<SuperAdminMe | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [routeSlug, setRouteSlug, getRouteSlugHref] = usePathSubTab(
+    '/superadmin',
+    SUPERADMIN_TABS,
+    'overview',
+    { aliases: ['/super-admin'] }
+  );
+  const activeTab: AdminTab = slugToTab(routeSlug);
+  const setActiveTab = useCallback(
+    (tab: AdminTab) => setRouteSlug(tabToSlug(tab)),
+    [setRouteSlug]
+  );
+  const getTabHref = useCallback(
+    (tab: AdminTab) => getRouteSlugHref(tabToSlug(tab)),
+    [getRouteSlugHref]
+  );
   const [loadingData, setLoadingData] = useState(false);
 
   // Live datasets
@@ -693,16 +724,12 @@ export const SuperAdminView: React.FC = () => {
             </button>
           </form>
 
-          <button
-            type="button"
-            onClick={() => {
-              window.history.pushState({}, '', '/');
-              window.location.reload();
-            }}
-            className="w-full text-center text-xs text-zinc-500 hover:text-zinc-200 transition-colors"
+          <AppLink
+            href="/"
+            className="block w-full text-center text-xs text-zinc-500 hover:text-zinc-200 transition-colors"
           >
             Back to Landing Page
-          </button>
+          </AppLink>
         </motion.div>
       </div>
     );
@@ -742,16 +769,12 @@ export const SuperAdminView: React.FC = () => {
               <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
               Sign Out &amp; Switch Gmail
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                window.history.pushState({}, '', '/');
-                window.location.reload();
-              }}
-              className="w-full py-2 text-xs text-zinc-400 hover:text-white transition-colors"
+            <AppLink
+              href="/"
+              className="block w-full py-2 text-xs text-zinc-400 hover:text-white transition-colors"
             >
               Return Home
-            </button>
+            </AppLink>
           </div>
         </motion.div>
       </div>
@@ -839,10 +862,9 @@ export const SuperAdminView: React.FC = () => {
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
-                <button
+                <AppLink
                   key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  href={getTabHref(item.id)}
                   className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[14px] text-xs font-semibold transition-colors cursor-pointer ${
                     active
                       ? 'text-white'
@@ -867,7 +889,7 @@ export const SuperAdminView: React.FC = () => {
                       {item.badge}
                     </span>
                   )}
-                </button>
+                </AppLink>
               );
             })}
           </nav>
@@ -922,10 +944,17 @@ export const SuperAdminView: React.FC = () => {
                         );
                       })
                       .map((o) => (
-                        <button
+                        <a
                           key={o.id}
-                          type="button"
-                          onClick={() => inspectOrganization(o.id, o.name)}
+                          href={buildSuperAdminInspectUrl(o.id)}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                              startOrgInspection(o.id, 'read_only').catch(() => {});
+                              return;
+                            }
+                            e.preventDefault();
+                            inspectOrganization(o.id, o.name);
+                          }}
                           className="w-full text-left px-3 py-2.5 hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors"
                         >
                           <div className="min-w-0">
@@ -946,7 +975,7 @@ export const SuperAdminView: React.FC = () => {
                             </p>
                           </div>
                           <ExternalLink className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" strokeWidth={1.75} />
-                        </button>
+                        </a>
                       ))
                   )}
                 </div>
@@ -972,8 +1001,7 @@ export const SuperAdminView: React.FC = () => {
             type="button"
             onClick={async () => {
               await signOut();
-              window.history.pushState({}, '', '/');
-              window.location.reload();
+              navigateTo('/');
             }}
             className="w-full py-2 px-3 rounded-[14px] bg-transparent hover:bg-white/[0.05] text-xs text-zinc-400 hover:text-zinc-200 inline-flex items-center justify-center gap-1.5 transition-colors"
           >
@@ -1108,13 +1136,12 @@ export const SuperAdminView: React.FC = () => {
                         <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
                           Recent Orchestration Audit Trail
                         </h3>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('audit_logs')}
+                        <AppLink
+                          href={getTabHref('audit_logs')}
                           className="text-xs font-semibold text-[#F59E0B] hover:text-amber-300 transition-colors"
                         >
                           View Full Log →
-                        </button>
+                        </AppLink>
                       </div>
                       {overview.recent_audit_logs.length === 0 ? (
                         <p className="text-xs text-zinc-500 py-4">No audit events recorded yet.</p>
@@ -1394,17 +1421,22 @@ export const SuperAdminView: React.FC = () => {
                                     <Settings2 className="w-3 h-3 text-zinc-400" strokeWidth={1.75} />
                                     <span>Manage</span>
                                   </button>
-                                  <button
-                                    type="button"
+                                  <a
+                                    href={buildSuperAdminInspectUrl(org.id)}
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                                        startOrgInspection(org.id, 'read_only').catch(() => {});
+                                        return;
+                                      }
+                                      e.preventDefault();
                                       inspectOrganization(org.id, org.name);
                                     }}
                                     className="px-3 py-1.5 rounded-full bg-amber-500/14 hover:bg-amber-500/24 border border-amber-400/35 text-[11px] font-semibold text-amber-200 inline-flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-colors"
                                   >
                                     <span>Open Space</span>
                                     <ExternalLink className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.75} />
-                                  </button>
+                                  </a>
                                 </div>
                               </td>
                             </tr>
@@ -1996,20 +2028,25 @@ export const SuperAdminView: React.FC = () => {
           </div>
           <div className="flex items-center gap-2.5">
             {selectedOrgDetails && (
-              <button
-                type="button"
-                onClick={() =>
+              <a
+                href={buildSuperAdminInspectUrl(selectedOrgDetails.organization.id)}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    startOrgInspection(selectedOrgDetails.organization.id, 'read_only').catch(() => {});
+                    return;
+                  }
+                  e.preventDefault();
                   inspectOrganization(
                     selectedOrgDetails.organization.id,
                     selectedOrgDetails.organization.name
-                  )
-                }
+                  );
+                }}
                 className="px-3.5 py-1.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors"
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
                 <span>Enter Org Space (Super Admin View)</span>
                 <ExternalLink className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
-              </button>
+              </a>
             )}
             <button
               type="button"

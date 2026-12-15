@@ -16,6 +16,7 @@ import type { Space } from '../utils/mockDb';
 import WorkspaceDropdown from './WorkspaceDropdown';
 import { InlineCampusIcon } from './enterprise/portal/StudentPortal';
 import { DORMANT_NAV_ENABLED, DORMANT_NAV_KEYS } from './dormantNav';
+import { AppLink, getRouteForTab } from '../utils/appRoutes';
 
 const RepeatIcon = ({ className = 'w-5 h-5' }: { className?: string }) => (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -95,6 +96,16 @@ const Sidebar: React.FC<SidebarProps> = ({
 }) => {
     const [isShaking, setIsShaking] = useState(false);
     const [shakingKey, setShakingKey] = useState<string | null>(null);
+    const handleBeforeNav = (key: string) => () => {
+        if (isExamActive) {
+            setShakingKey(key);
+            setIsShaking(true);
+            setTimeout(() => setIsShaking(false), 600);
+            onLockedNavigationAttempt?.();
+            return false;
+        }
+        return true;
+    };
     const guardedNavigate = (key: string) => {
         if (isExamActive) {
             setShakingKey(key);
@@ -226,13 +237,15 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {section.label}
                             </motion.h3>
                         )}
-                        {section.items?.map(item => (
-                            <button key={item.key} onClick={() => guardedNavigate(item.key)} 
-                                className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === item.key ? activeClasses : ''}${shakingKey === item.key && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
-                            >
-                                <div className={`${activeItem === item.key ? 'text-current' : iconColor} shrink-0`}>
-                                     {React.cloneElement(item.icon as React.ReactElement<any>, { className: "w-5 h-5" })}
-                                </div>
+                        {section.items?.map(item => {
+                            const href = getRouteForTab(item.key);
+                            const isModalAction = href.startsWith('#');
+                            const itemClass = `relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === item.key ? activeClasses : ''}${shakingKey === item.key && isShaking ? ' ring-2 ring-rose-500/80' : ''}`;
+                            const inner = (
+                                <>
+                                    <div className={`${activeItem === item.key ? 'text-current' : iconColor} shrink-0`}>
+                                        {React.cloneElement(item.icon as React.ReactElement<any>, { className: "w-5 h-5" })}
+                                    </div>
                                     <AnimatePresence>
                                         {isExpanded && (
                                             <motion.span 
@@ -248,8 +261,26 @@ const Sidebar: React.FC<SidebarProps> = ({
                                     {shakingKey === item.key && isShaking && (
                                         <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                     )}
-                                </button>
-                        ))}
+                                </>
+                            );
+                            if (isModalAction) {
+                                return (
+                                    <button key={item.key} onClick={() => guardedNavigate(item.key)} className={itemClass}>
+                                        {inner}
+                                    </button>
+                                );
+                            }
+                            return (
+                                <AppLink
+                                    key={item.key}
+                                    href={href}
+                                    onBeforeNavigate={handleBeforeNav(item.key)}
+                                    className={itemClass}
+                                >
+                                    {inner}
+                                </AppLink>
+                            );
+                        })}
                         
                         {/* ── Mock Tests Accordion ── */}
                         {sectionIndex === 0 && (
@@ -277,8 +308,9 @@ const Sidebar: React.FC<SidebarProps> = ({
 
                                 {isExpanded && isMockTestsOpen && (
                                     <div className="border-l border-zinc-800 ml-4 pl-3 space-y-0.5 mb-1">
-                                        <button
-                                            onClick={() => guardedNavigate('full_cambridge_mock')}
+                                        <AppLink
+                                            href={getRouteForTab('full_cambridge_mock')}
+                                            onBeforeNavigate={handleBeforeNav('full_cambridge_mock')}
                                             className={`relative group w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors ${
                                                 activeItem === 'full_cambridge_mock'
                                                     ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-500'
@@ -287,10 +319,11 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         >
                                             <TrophyIcon className="w-4 h-4 shrink-0" />
                                             <span>Full Cambridge Mock</span>
-                                        </button>
+                                        </AppLink>
 
-                                        <button
-                                            onClick={() => guardedNavigate('speaking_studio')}
+                                        <AppLink
+                                            href={getRouteForTab('speaking_studio')}
+                                            onBeforeNavigate={handleBeforeNav('speaking_studio')}
                                             className={`relative group w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors ${
                                                 activeItem === 'speaking_studio'
                                                     ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-500'
@@ -299,10 +332,11 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         >
                                             <MicIcon className="w-4 h-4 shrink-0" />
                                             <span>Speaking Studio</span>
-                                        </button>
+                                        </AppLink>
 
-                                        <button
-                                            onClick={() => guardedNavigate('listening_engine')}
+                                        <AppLink
+                                            href={getRouteForTab('listening_engine')}
+                                            onBeforeNavigate={handleBeforeNav('listening_engine')}
                                             className={`relative group w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors ${
                                                 activeItem === 'listening_engine'
                                                     ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-500'
@@ -311,10 +345,11 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         >
                                             <SpeakerWaveIcon className="w-4 h-4 shrink-0" />
                                             <span>Listening</span>
-                                        </button>
+                                        </AppLink>
 
-                                        <button
-                                            onClick={() => guardedNavigate('reading_hub')}
+                                        <AppLink
+                                            href={getRouteForTab('reading_hub')}
+                                            onBeforeNavigate={handleBeforeNav('reading_hub')}
                                             className={`relative group w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors ${
                                                 activeItem === 'reading_hub'
                                                     ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-500'
@@ -323,10 +358,11 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         >
                                             <BookOpenIcon className="w-4 h-4 shrink-0" />
                                             <span>Reading</span>
-                                        </button>
+                                        </AppLink>
 
-                                        <button
-                                            onClick={() => guardedNavigate('writing_lab')}
+                                        <AppLink
+                                            href={getRouteForTab('writing_lab')}
+                                            onBeforeNavigate={handleBeforeNav('writing_lab')}
                                             className={`relative group w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors ${
                                                 activeItem === 'writing_lab'
                                                     ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-500'
@@ -335,7 +371,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         >
                                             <LabIcon className="w-4 h-4 shrink-0" />
                                             <span>Writing Class</span>
-                                        </button>
+                                        </AppLink>
                                     </div>
                                 )}
                             </div>
@@ -343,8 +379,9 @@ const Sidebar: React.FC<SidebarProps> = ({
                         
                         {/* Part Practice */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('part_practice')}
+                            <AppLink
+                                href={getRouteForTab('part_practice')}
+                                onBeforeNavigate={handleBeforeNav('part_practice')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'part_practice' ? 'bg-red-950/40 text-red-400 border-r-2 border-red-500' : ''}${shakingKey === 'part_practice' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'part_practice' ? 'text-current' : iconColor} shrink-0`}>
@@ -371,13 +408,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'part_practice' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* AI Speaking Partner */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('ai_speaking_partner')}
+                            <AppLink
+                                href={getRouteForTab('ai_speaking_partner')}
+                                onBeforeNavigate={handleBeforeNav('ai_speaking_partner')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'ai_speaking_partner' ? activeClasses : ''}${shakingKey === 'ai_speaking_partner' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'ai_speaking_partner' ? 'text-current' : iconColor} shrink-0`}>
@@ -404,13 +442,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'ai_speaking_partner' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* AI Rewriter */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('ai_rewriter')}
+                            <AppLink
+                                href={getRouteForTab('ai_rewriter')}
+                                onBeforeNavigate={handleBeforeNav('ai_rewriter')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'ai_rewriter' ? activeClasses : ''}${shakingKey === 'ai_rewriter' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'ai_rewriter' ? 'text-current' : iconColor} shrink-0`}>
@@ -437,13 +476,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'ai_rewriter' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* AI IELTS Chatbot */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('ai_ielts_chatbot')}
+                            <AppLink
+                                href={getRouteForTab('ai_ielts_chatbot')}
+                                onBeforeNavigate={handleBeforeNav('ai_ielts_chatbot')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'ai_ielts_chatbot' ? activeClasses : ''}${shakingKey === 'ai_ielts_chatbot' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'ai_ielts_chatbot' ? 'text-current' : iconColor} shrink-0`}>
@@ -470,13 +510,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'ai_ielts_chatbot' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Free Content Library */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('free_content_library')}
+                            <AppLink
+                                href={getRouteForTab('free_content_library')}
+                                onBeforeNavigate={handleBeforeNav('free_content_library')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${
                                     activeItem === 'free_content_library' ? activeClasses : ''
                                 }${shakingKey === 'free_content_library' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
@@ -505,13 +546,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'free_content_library' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* My Reports */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('my_reports')}
+                            <AppLink
+                                href={getRouteForTab('my_reports')}
+                                onBeforeNavigate={handleBeforeNav('my_reports')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'my_reports' ? activeClasses : ''}${shakingKey === 'my_reports' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'my_reports' ? 'text-current' : iconColor} shrink-0`}>
@@ -538,13 +580,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'my_reports' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Leaderboard */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('leaderboard')}
+                            <AppLink
+                                href={getRouteForTab('leaderboard')}
+                                onBeforeNavigate={handleBeforeNav('leaderboard')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'leaderboard' ? activeClasses : ''}${shakingKey === 'leaderboard' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'leaderboard' ? 'text-current' : iconColor} shrink-0`}>
@@ -571,13 +614,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'leaderboard' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Streaks */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('streaks')}
+                            <AppLink
+                                href={getRouteForTab('streaks')}
+                                onBeforeNavigate={handleBeforeNav('streaks')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'streaks' ? activeClasses : ''}${shakingKey === 'streaks' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'streaks' ? 'text-current' : iconColor} shrink-0`}>
@@ -604,13 +648,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'streaks' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Test Repetition */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('spaced_repetition')}
+                            <AppLink
+                                href={getRouteForTab('spaced_repetition')}
+                                onBeforeNavigate={handleBeforeNav('spaced_repetition')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'spaced_repetition' ? activeClasses : ''}${shakingKey === 'spaced_repetition' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'spaced_repetition' ? 'text-current' : iconColor} shrink-0`}>
@@ -637,13 +682,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'spaced_repetition' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Student Portal */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('student_portal')}
+                            <AppLink
+                                href={getRouteForTab('student_portal')}
+                                onBeforeNavigate={handleBeforeNav('student_portal')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'student_portal' ? activeClasses : ''}${shakingKey === 'student_portal' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'student_portal' ? 'text-current' : iconColor} shrink-0`}>
@@ -670,13 +716,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'student_portal' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Cohort Community Hub */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('community')}
+                            <AppLink
+                                href={getRouteForTab('community')}
+                                onBeforeNavigate={handleBeforeNav('community')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'community' ? activeClasses : ''}${shakingKey === 'community' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'community' ? 'text-current' : iconColor} shrink-0`}>
@@ -703,13 +750,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'community' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Add Content */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('add_content')}
+                            <AppLink
+                                href={getRouteForTab('add_content')}
+                                onBeforeNavigate={handleBeforeNav('add_content')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'add_content' ? activeClasses : ''}${shakingKey === 'add_content' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'add_content' ? 'text-current' : iconColor} shrink-0`}>
@@ -736,13 +784,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'add_content' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Project */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('projects')}
+                            <AppLink
+                                href={getRouteForTab('projects')}
+                                onBeforeNavigate={handleBeforeNav('projects')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'projects' ? activeClasses : ''}${shakingKey === 'projects' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'projects' ? 'text-current' : iconColor} shrink-0`}>
@@ -769,13 +818,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'projects' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Speak UI Restore */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('speak_ui_restore')}
+                            <AppLink
+                                href={getRouteForTab('speak_ui_restore')}
+                                onBeforeNavigate={handleBeforeNav('speak_ui_restore')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'speak_ui_restore' ? activeClasses : ''}${shakingKey === 'speak_ui_restore' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'speak_ui_restore' ? 'text-current' : iconColor} shrink-0`}>
@@ -802,13 +852,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'speak_ui_restore' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Learning Method */}
                         {sectionIndex === 0 && (
-                            <button
-                                onClick={() => guardedNavigate('learning_methods_1')}
+                            <AppLink
+                                href={getRouteForTab('learning_methods_1')}
+                                onBeforeNavigate={handleBeforeNav('learning_methods_1')}
                                 className={`relative w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === 'learning_methods_1' ? activeClasses : ''}${shakingKey === 'learning_methods_1' && isShaking ? ' ring-2 ring-rose-500/80' : ''}`}
                             >
                                 <div className={`${activeItem === 'learning_methods_1' ? 'text-current' : iconColor} shrink-0`}>
@@ -835,7 +886,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 {shakingKey === 'learning_methods_1' && isShaking && (
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-rose-400 text-sm">🔒</span>
                                 )}
-                            </button>
+                            </AppLink>
                         )}
                         
                         {/* Inject Spaces Section after the first group (index 0) */}
@@ -883,9 +934,13 @@ const Sidebar: React.FC<SidebarProps> = ({
                                         onMouseEnter={() => setHoveredSpaceId(space.id)}
                                         onMouseLeave={() => setHoveredSpaceId(null)}
                                     >
-                                        <button 
-                                            onClick={() => guardedNavigate(`space_${space.id}`)} 
-                                            className={`w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === `space_${space.id}` ? (space.isInstitutional ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : activeClasses) : ''}`}
+                                        <AppLink 
+                                            href={getRouteForTab(`space_${space.id}`)}
+                                            onBeforeNavigate={() => {
+                                                if (editingSpaceId === space.id) return false;
+                                                return handleBeforeNav(`space_${space.id}`)();
+                                            }}
+                                            className={`w-full flex items-center p-3 rounded-lg ${textColor} ${hoverClasses} transition-colors duration-200 ${activeItem === `space_${space.id}` ? (space.isInstitutional ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300' : activeClasses) : ''}${isExpanded && hoveredSpaceId === space.id && editingSpaceId !== space.id ? ' pr-9' : ''}`}
                                         >
                                             <div className={`${activeItem === `space_${space.id}` ? 'text-current' : iconColor} shrink-0 transition-transform duration-200`}>
                                                 {space.isInstitutional ? (
@@ -916,7 +971,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                                                                 onKeyDown={(e) => handleEditKeyDown(e, space.id)}
                                                                 autoFocus
                                                                 className="w-full bg-transparent border-none outline-none text-[15px] font-medium p-0"
-                                                                onClick={(e) => e.stopPropagation()}
+                                                                onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
                                                             />
                                                         ) : (
                                                             <span className={`font-medium text-[15px] whitespace-nowrap overflow-hidden block ${space.isInstitutional ? 'text-emerald-200' : ''}`}>{space.title}</span>
@@ -929,20 +984,22 @@ const Sidebar: React.FC<SidebarProps> = ({
                                             {space.isInstitutional && isExpanded && (
                                                 <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(52,211,153,0.5)] shrink-0 ml-2" />
                                             )}
-                                            
-                                            {/* Three Dots Button - Only visible on hover and when expanded */}
-                                            {isExpanded && hoveredSpaceId === space.id && editingSpaceId !== space.id && (
-                                                <button 
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setMenuOpenSpaceId(menuOpenSpaceId === space.id ? null : space.id);
-                                                    }}
-                                                    className="shrink-0 p-1 hover:bg-gray-300 dark:hover:bg-gray-600 rounded transition-colors"
-                                                >
-                                                    <DotsHorizontalIcon className="w-4 h-4" />
-                                                </button>
-                                            )}
-                                        </button>
+                                        </AppLink>
+
+                                        {/* Three Dots Button - Only visible on hover and when expanded */}
+                                        {isExpanded && hoveredSpaceId === space.id && editingSpaceId !== space.id && (
+                                            <button 
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.preventDefault();
+                                                    e.stopPropagation();
+                                                    setMenuOpenSpaceId(menuOpenSpaceId === space.id ? null : space.id);
+                                                }}
+                                                className="absolute right-2 top-1/2 -translate-y-1/2 z-10 shrink-0 p-1 hover:bg-gray-300 dark:hover:bg-gray-600 rounded transition-colors"
+                                            >
+                                                <DotsHorizontalIcon className="w-4 h-4" />
+                                            </button>
+                                        )}
 
                                         {/* Dropdown Menu */}
                                         <AnimatePresence>
@@ -1023,22 +1080,49 @@ const Sidebar: React.FC<SidebarProps> = ({
                                 className={`absolute bottom-full left-0 right-0 mb-3 w-full border rounded-2xl shadow-xl overflow-visible ${theme === 'dark' ? 'bg-[#1a1a1a] border-gray-800' : 'bg-white border-neutral-200'}`}
                             >
                                 <div className="p-1.5 space-y-0.5 relative">
-                                    <button onClick={() => { guardedNavigate('profile_workspace'); setProfileOpen(false); }} className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}>
+                                    <AppLink
+                                        href={getRouteForTab('profile_workspace')}
+                                        onBeforeNavigate={handleBeforeNav('profile_workspace')}
+                                        onClick={(e) => {
+                                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                                setProfileOpen(false);
+                                            }
+                                        }}
+                                        className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}
+                                    >
                                         <UserIcon className="w-4 h-4 mr-3 text-emerald-400" />
                                         Profile Workspace
-                                    </button>
+                                    </AppLink>
                                     <button onClick={() => { guardedNavigate('settings'); setProfileOpen(false); }} className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}>
                                         <SettingsIcon className="w-4 h-4 mr-3" /> 
                                         Settings
                                     </button>
-                                    <button onClick={() => { guardedNavigate('pricing'); setProfileOpen(false); }} className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}>
+                                    <AppLink
+                                        href={getRouteForTab('pricing')}
+                                        onBeforeNavigate={handleBeforeNav('pricing')}
+                                        onClick={(e) => {
+                                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                                setProfileOpen(false);
+                                            }
+                                        }}
+                                        className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}
+                                    >
                                         <CrownIcon className="w-4 h-4 mr-3" />
                                         Pricing
-                                    </button>
-                                    <button onClick={() => { guardedNavigate('history'); setProfileOpen(false); }} className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}>
+                                    </AppLink>
+                                    <AppLink
+                                        href={getRouteForTab('history')}
+                                        onBeforeNavigate={handleBeforeNav('history')}
+                                        onClick={(e) => {
+                                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                                setProfileOpen(false);
+                                            }
+                                        }}
+                                        className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}
+                                    >
                                         <HistoryIcon className="w-4 h-4 mr-3" /> 
                                         History
-                                    </button>
+                                    </AppLink>
                                     <div className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl cursor-default ${theme === 'dark' ? 'text-gray-300' : 'text-neutral-700'}`}>
                                         <div className="flex items-center">
                                             {theme === 'dark' ? <MoonIcon className="w-4 h-4 mr-3" /> : <SunIcon className="w-4 h-4 mr-3" />}
@@ -1091,13 +1175,22 @@ const Sidebar: React.FC<SidebarProps> = ({
                                             )}
                                         </AnimatePresence>
                                     </div>
-                                    <button 
-                                        onClick={() => guardedNavigate('landing')} 
+                                    <AppLink
+                                        href={getRouteForTab('landing')}
+                                        onBeforeNavigate={handleBeforeNav('landing')}
+                                        onClick={(e) => {
+                                            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                                                setProfileOpen(false);
+                                                if (!isExamActive) {
+                                                    onNavigate('landing');
+                                                }
+                                            }
+                                        }}
                                         className={`w-full text-left text-sm flex items-center px-3 py-2.5 rounded-xl ${hoverClasses} dark:text-gray-300 text-neutral-700`}
                                     >
                                         <HomeIcon className="w-4 h-4 mr-3" />
                                         About
-                                    </button>
+                                    </AppLink>
                                     <div className="pt-1 pb-1">
                                         <div className={`border-t ${theme === 'dark' ? 'border-gray-800' : 'border-neutral-200'}`}></div>
                                     </div>

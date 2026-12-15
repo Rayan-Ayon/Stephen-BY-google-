@@ -1,13 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-    Flag,
-    Clock,
     CheckCircle2,
     XCircle,
     ChevronDown,
     ChevronUp,
-    Sparkles,
     BookOpen,
     Eye,
     EyeOff,
@@ -16,21 +13,27 @@ import {
     ArrowLeft,
     RotateCcw,
     HelpCircle,
-    Target
+    Headphones,
+    Award,
+    FileText,
+    Mic,
+    Volume2,
+    Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { applySupabaseWorkspaceFilter } from '@/workspaceContext';
 import StudentDisputeButtonAndModal from './StudentDisputeButtonAndModal';
-import { useExamData, type ReadingPassageItem, type SupabaseQuestionData } from '@/hooks/useExamData';
+import { useExamData, type ReadingPassageItem } from '@/hooks/useExamData';
 import PerformanceBreakdown, { type QuestionTypeStat, type PassageStat } from '../analysis/PerformanceBreakdown';
 import { CAMBRIDGE_PASSAGE_TITLES } from './data/cambridgeQuestionSnippets';
+import tapescriptsData from '../../../data/listening_tapescripts.json';
 import {
     readAttempts,
     attemptStatus,
     skillLabels,
-    skillColors,
-    BUNDLES,
+    buildSegments,
+    extractWritingCriteria,
     type IeltsAttempt,
     type IeltsSkill,
     type IeltsBundleId,
@@ -47,10 +50,13 @@ import {
     type BundleAnalysis,
     type AnalysisSegment,
     type SegmentKind,
-    type ResolvedAnalysis,
 } from './analysisMockData';
 
 /* ───────────────────────── Shared UI ───────────────────────── */
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type SourceTable = 'exam_attempts' | 'writing_submissions' | 'speaking_submissions' | 'part_practice_attempts' | 'local';
 
 const Card: React.FC<{ title: string; subtitle?: string; children: React.ReactNode; className?: string }> = ({
     title,
@@ -81,16 +87,6 @@ const Bar: React.FC<{ value: number; max?: number; color?: string; critical?: bo
     </div>
 );
 
-const BandPill: React.FC<{ band: number; size?: 'sm' | 'lg' }> = ({ band, size = 'sm' }) => {
-    const status = attemptStatus(band);
-    const cls = size === 'lg' ? 'text-lg px-4 py-1.5' : 'text-sm px-3 py-1';
-    return (
-        <span className={`inline-flex items-center rounded-full border font-semibold ${cls} ${status.color}`}>
-            {band.toFixed(1)}
-        </span>
-    );
-};
-
 const segColor: Record<SegmentKind, string> = {
     plain: 'text-neutral-300',
     grammar: 'bg-red-500/15 text-red-300 border-b border-red-400/50 cursor-pointer',
@@ -105,7 +101,105 @@ const segNote = (s: AnalysisSegment): string => {
     return '';
 };
 
-/* ───────────────────────── Reading 50/50 Split Analysis Canvas ───────────────────────── */
+function parseAttemptTarget(
+    attemptId?: number | string,
+    sourceTable?: SourceTable,
+    skillModule?: IeltsSkill,
+    attemptRecord?: any
+): { cleanId: string; resolvedTable: SourceTable; isUuid: boolean } {
+    const raw = attemptId != null ? String(attemptId) : '';
+    let cleanId = raw;
+    let resolvedTable: SourceTable =
+        sourceTable ||
+        attemptRecord?.sourceTable ||
+        (skillModule === 'writing'
+            ? 'writing_submissions'
+            : skillModule === 'speaking'
+            ? 'speaking_submissions'
+            : 'exam_attempts');
+
+    if (raw.startsWith('part-')) {
+        cleanId = raw.slice(5);
+        resolvedTable = 'part_practice_attempts';
+    } else if (raw.startsWith('writing-')) {
+        cleanId = raw.slice(8);
+        resolvedTable = 'writing_submissions';
+    } else if (raw.startsWith('speaking-')) {
+        cleanId = raw.slice(9);
+        resolvedTable = 'speaking_submissions';
+    }
+
+    return {
+        cleanId,
+        resolvedTable,
+        isUuid: UUID_REGEX.test(cleanId),
+    };
+}
+
+function normalizeAnswerStr(v: string): string {
+    return (v || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function answersMatch(userAns: string, correctAns: string): boolean {
+    const u = normalizeAnswerStr(userAns);
+    const c = normalizeAnswerStr(correctAns);
+    if (!u || !c) return false;
+    if (u === c) return true;
+    if (u.length === 1 && c.startsWith(u)) return true;
+    if (c.length === 1 && u.startsWith(c)) return true;
+    if ((u === 'yes' && c === 'true') || (u === 'true' && c === 'yes')) return true;
+    if ((u === 'no' && c === 'false') || (u === 'false' && c === 'no')) return true;
+    if (correctAns.includes('/')) {
+        return correctAns.split('/').map(normalizeAnswerStr).includes(u);
+    }
+    return false;
+}
+
+/* ───────────────────────── Teacher Verified Banner ───────────────────────── */
+
+const TeacherVerifiedBanner: React.FC<{
+    aiBand: number;
+    teacherOverrideBand: number | null;
+    teacherFeedback?: string | null;
+    reviewedByEmail?: string | null;
+    reviewedAt?: string | null;
+}> = ({ aiBand, teacherOverrideBand, teacherFeedback, reviewedByEmail, reviewedAt }) => {
+    const formattedDate = reviewedAt
+        ? new Date(reviewedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        : null;
+
+    return (
+        <div className="mb-6 rounded-2xl border border-emerald-400/25 bg-gradient-to-r from-emerald-950/50 via-[#13191D]/90 to-[#15181E] backdrop-blur-xl p-4 sm:p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-400/15 px-3 py-1 text-xs font-bold text-emerald-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]">
+                        <Award className="w-3.5 h-3.5 text-emerald-300" />
+                        Teacher Verified
+                    </span>
+                    {teacherOverrideBand != null && (
+                        <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-black/40 px-3 py-1 text-xs font-mono">
+                            <span className="text-slate-400">AI Band {aiBand.toFixed(1)}</span>
+                            <span className="text-slate-500">→</span>
+                            <span className="text-emerald-300 font-bold">Teacher Verified {teacherOverrideBand.toFixed(1)}</span>
+                        </div>
+                    )}
+                </div>
+                {(reviewedByEmail || formattedDate) && (
+                    <span className="text-[11px] text-emerald-200/80 font-medium">
+                        {reviewedByEmail ? `Reviewed by ${reviewedByEmail}` : 'Reviewed by instructor'}
+                        {formattedDate ? ` · ${formattedDate}` : ''}
+                    </span>
+                )}
+            </div>
+            {teacherFeedback && (
+                <p className="mt-3 text-xs sm:text-sm text-slate-200 leading-relaxed bg-black/30 border border-white/[0.06] rounded-xl p-3">
+                    <span className="font-semibold text-emerald-300 mr-1.5">Instructor Feedback:</span>
+                    {teacherFeedback}
+                </p>
+            )}
+        </div>
+    );
+};
 
 /* ───────────────────────── Reading 50/50 Split Analysis Canvas ───────────────────────── */
 
@@ -169,7 +263,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
     const [activeHighlightSection, setActiveHighlightSection] = useState<string | null>(null);
 
     const isInitialLoading = (loading || isLoading) && passages.length === 0;
-
     const allQuestions = questions;
 
     const activePassageData = passages.find((p) => p.passage_number === activePassage) || passages[activePassageIndex] || passages[0] || {
@@ -179,7 +272,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
         sections: [],
     };
 
-    // Calculate Performance Breakdown for Question Types (4 standard typologies)
     const questionTypeBreakdown = useMemo<QuestionTypeStat[]>(() => {
         const typeBuckets: Record<string, { correct: number; total: number }> = {
             'Matching Qs': { correct: 0, total: 0 },
@@ -221,7 +313,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
         });
     }, [allQuestions]);
 
-    // Calculate Breakdown by Passage
     const passageBreakdown = useMemo<PassageStat[]>(() => {
         return [1, 2, 3].map((pNum) => {
             const pQuestions = allQuestions.filter((q) => {
@@ -246,10 +337,8 @@ const ReadingAnalysisSplitCanvas: React.FC<{
         });
     }, [allQuestions, passages, bookNumber, testNumber]);
 
-    // Compute questions strictly belonging to the currently selected passage
     const currentPassageQuestions = useMemo(() => {
         if (!allQuestions || allQuestions.length === 0) return [];
-
         return allQuestions.filter((q) => {
             if (q.passage_number) {
                 return q.passage_number === activePassage;
@@ -261,7 +350,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
         });
     }, [allQuestions, activePassage]);
 
-    // Sub-Filter Binding (All, Missed, Correct, Omitted)
     const displayedQuestions = useMemo(() => {
         if (statusFilter === 'missed') {
             return currentPassageQuestions.filter(
@@ -277,7 +365,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
         return currentPassageQuestions;
     }, [currentPassageQuestions, statusFilter]);
 
-    // Expand all explanations by default for questions in the active passage
     useEffect(() => {
         if (currentPassageQuestions.length > 0) {
             setExpandedExplanations((prev) => {
@@ -369,7 +456,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
 
     return (
         <div className="w-full space-y-6">
-            {/* ════ ROW 1: TOP 3 ANALYTICS KPI CARDS & ROW 2: PERFORMANCE BREAKDOWN CONTAINER ════ */}
             <PerformanceBreakdown
                 bandScore={effectiveBandScore}
                 correctCount={effectiveCorrectCount}
@@ -380,11 +466,8 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                 isLoading={loading || isLoading}
             />
 
-            {/* ════ SECTION 3: UNIFIED DUAL-PANE ENGINE WITH STICKY PASSAGE/FILTER BAR ════ */}
             <div className="w-full flex flex-col space-y-4">
-                {/* STICKY TOP CONTROL BAR */}
                 <div className="shrink-0 bg-[#15181E] border border-[#222732] rounded-2xl p-4 flex items-center justify-between z-10 flex-wrap gap-3 shadow-md">
-                    {/* Passage Selection Tabs */}
                     <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-bold uppercase tracking-wider text-slate-400 mr-1 select-none">
                             REVIEW PASSAGE:
@@ -420,9 +503,7 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                         })}
                     </div>
 
-                    {/* Filter Pills & Actions */}
                     <div className="flex items-center gap-3 flex-wrap">
-                        {/* Status filter pills */}
                         <div className="flex items-center gap-1 bg-[#0D0F12] p-1 rounded-xl border border-[#222732]">
                             {(
                                 [
@@ -446,7 +527,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                             ))}
                         </div>
 
-                        {/* Action Buttons */}
                         <button
                             onClick={() => setVocabLookupEnabled((prev) => !prev)}
                             className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition-all cursor-pointer ${
@@ -470,7 +550,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                     </div>
                 </div>
 
-                {/* Vocabulary Definition Notification */}
                 {selectedWordDef && (
                     <div className="bg-amber-950/40 border border-amber-800/60 text-amber-200 p-3.5 rounded-xl flex items-start justify-between gap-4 shadow-sm animate-in fade-in">
                         <div>
@@ -491,9 +570,7 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                     </div>
                 )}
 
-                {/* INDEPENDENT DUAL-PANE GRID */}
                 <div className="grid grid-cols-12 gap-4 h-[750px] min-h-[600px] overflow-hidden">
-                    {/* LEFT PANEL: READING PASSAGE (Col-6) */}
                     <div
                         ref={passageContainerRef}
                         className={`${
@@ -569,7 +646,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                         </div>
                     </div>
 
-                    {/* RIGHT PANEL: EXPLANATIONS & EVIDENCE (Col-6 or Col-12) */}
                     <div
                         className={`${
                             isPassageHidden ? 'col-span-12' : 'col-span-12 lg:col-span-6'
@@ -601,7 +677,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                                         key={q.question_number}
                                         className="bg-[#15181E] border border-[#222732] rounded-2xl p-5 space-y-3.5 transition-all hover:border-slate-700 shadow-sm"
                                     >
-                                        {/* Question Header & Stem */}
                                         <div className="flex items-start justify-between gap-3">
                                             <div className="space-y-1">
                                                 <div className="flex items-center gap-2">
@@ -630,7 +705,6 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                                             </button>
                                         </div>
 
-                                        {/* Candidate Answer vs Correct Answer Status Pills */}
                                         <div className="flex items-center flex-wrap gap-2 pt-1">
                                             {wasAnswered ? (
                                                 <span
@@ -654,15 +728,13 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                                             </span>
                                         </div>
 
-                                        {/* Explanation Drawer / Card */}
                                         {isExpanded && (
                                             <div className="bg-[#0D0F12] border border-[#222732] rounded-xl p-4 shadow-sm space-y-3 mt-3">
-                                                {/* Header: ⚠️ QUESTION {X} EXPLANATION & RATIONALE + [ Review this → ] */}
                                                 <div className="flex items-center justify-between">
                                                     <div className="flex items-center gap-2">
                                                         <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                                                         <span className="font-bold text-xs uppercase tracking-wider text-slate-200">
-                                                            ⚠️ QUESTION {q.question_number} EXPLANATION &amp; RATIONALE
+                                                            QUESTION {q.question_number} EXPLANATION &amp; RATIONALE
                                                         </span>
                                                     </div>
                                                     <button
@@ -674,24 +746,21 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                                                     </button>
                                                 </div>
 
-                                                {/* Status Notice Box */}
                                                 <div className="bg-[#15181E] border border-[#222732] rounded-xl p-3 text-slate-300 text-xs">
                                                     {!wasAnswered ? (
-                                                        <span className="text-amber-300 font-medium">⚠️ This question was left unanswered</span>
+                                                        <span className="text-amber-300 font-medium">This question was left unanswered</span>
                                                     ) : !q.is_correct ? (
-                                                        <span className="text-rose-300 font-medium">⚠️ Your answer "{q.candidate_answer}" was incorrect</span>
+                                                        <span className="text-rose-300 font-medium">Your answer "{q.candidate_answer}" was incorrect</span>
                                                     ) : (
-                                                        <span className="text-emerald-400 font-medium">✓ Your answer is correct!</span>
+                                                        <span className="text-emerald-400 font-medium">Your answer is correct!</span>
                                                     )}
                                                 </div>
 
-                                                {/* Why this is correct */}
                                                 <div className="space-y-1">
                                                     <span className="text-xs font-bold text-white block">Why this is correct:</span>
                                                     <p className="text-xs text-slate-300 leading-relaxed">{expObj.why_correct}</p>
                                                 </div>
 
-                                                {/* PASSAGE EVIDENCE Block */}
                                                 {expObj.passage_evidence && (
                                                     <div className="bg-[#0D0F12] border-l-4 border-indigo-500 p-3.5 rounded-r-xl space-y-1.5 my-2 border-t border-b border-r border-[#222732]">
                                                         <div className="flex items-center justify-between">
@@ -708,14 +777,12 @@ const ReadingAnalysisSplitCanvas: React.FC<{
                                                     </div>
                                                 )}
 
-                                                {/* Common Trap */}
                                                 {expObj.common_trap && (
                                                     <div className="bg-amber-950/20 border border-amber-800/30 p-3 rounded-lg text-xs text-amber-300">
-                                                        <strong>⚠️ Common Trap:</strong> {expObj.common_trap}
+                                                        <strong>Common Trap:</strong> {expObj.common_trap}
                                                     </div>
                                                 )}
 
-                                                {/* Strategy Tip */}
                                                 {expObj.strategy_tip && (
                                                     <div className="bg-purple-950/30 border border-purple-800/40 p-3 rounded-xl text-purple-200 text-xs leading-relaxed flex items-start gap-2.5">
                                                         <Lightbulb className="w-3.5 h-3.5 text-purple-400 shrink-0 mt-0.5" />
@@ -737,72 +804,224 @@ const ReadingAnalysisSplitCanvas: React.FC<{
     );
 };
 
-/* ───────────────────────── Objective View ───────────────────────── */
+/* ───────────────────────── Real Listening Full-Exam View ───────────────────────── */
 
-const ObjectiveView: React.FC<{
-    data: ObjectiveAnalysis;
-    passages?: ReadingPassageItem[];
-    bookNumber?: number;
-    testNumber?: number;
-}> = ({ data, passages = [], bookNumber, testNumber }) => {
-    const [passage, setPassage] = React.useState<ObjectiveAnalysis['passageCtx'] | null>(null);
-    const o = data;
+interface ListeningAnswerRow {
+    qNum: number;
+    part: number;
+    prompt: string;
+    your: string;
+    correct: string;
+    type: string;
+    status: 'correct' | 'incorrect' | 'unanswered';
+    explanation?: string;
+    excerpt?: string;
+}
 
-    const passageBreakdown = useMemo(() => {
-        const p1 = o.answers.filter((a) => a.q <= 13);
-        const p2 = o.answers.filter((a) => a.q >= 14 && a.q <= 26);
-        const p3 = o.answers.filter((a) => a.q >= 27);
-        const p1Correct = p1.filter((a) => a.status === 'correct').length;
-        const p2Correct = p2.filter((a) => a.status === 'correct').length;
-        const p3Correct = p3.filter((a) => a.status === 'correct').length;
+const RealListeningAnalysisView: React.FC<{
+    attemptRow: any;
+    bookNumber: number;
+    testNumber: number;
+    band: number;
+    timeSpentSeconds?: number;
+}> = ({ attemptRow, bookNumber, testNumber, band, timeSpentSeconds }) => {
+    const [loading, setLoading] = useState(true);
+    const [audioUrl, setAudioUrl] = useState<string | null>(null);
+    const [rows, setRows] = useState<ListeningAnswerRow[]>([]);
+    const [partFilter, setPartFilter] = useState<'all' | 1 | 2 | 3 | 4>('all');
+    const [statusFilter, setStatusFilter] = useState<'all' | 'correct' | 'incorrect' | 'unanswered'>('all');
 
-        const p1Title = passages.find(p => p.passage_number === 1)?.title
-            || (bookNumber && testNumber && CAMBRIDGE_PASSAGE_TITLES[bookNumber]?.[testNumber]?.[0])
-            || 'Passage 1';
-        const p2Title = passages.find(p => p.passage_number === 2)?.title
-            || (bookNumber && testNumber && CAMBRIDGE_PASSAGE_TITLES[bookNumber]?.[testNumber]?.[1])
-            || 'Passage 2';
-        const p3Title = passages.find(p => p.passage_number === 3)?.title
-            || (bookNumber && testNumber && CAMBRIDGE_PASSAGE_TITLES[bookNumber]?.[testNumber]?.[2])
-            || 'Passage 3';
+    const rawAnswersObj: Record<string, string> = useMemo(() => {
+        const raw = attemptRow?.answers_payload || attemptRow?.raw_answers || {};
+        if (typeof raw === 'string') {
+            try { return JSON.parse(raw); } catch { return {}; }
+        }
+        return raw && typeof raw === 'object' ? raw : {};
+    }, [attemptRow]);
 
-        return [
-            { name: 'Passage 1 (Q1–13)', title: p1Title, correct: p1Correct, total: p1.length || 13, accuracy: Math.round((p1Correct / (p1.length || 13)) * 100), difficulty: 'Easy' },
-            { name: 'Passage 2 (Q14–26)', title: p2Title, correct: p2Correct, total: p2.length || 13, accuracy: Math.round((p2Correct / (p2.length || 13)) * 100), difficulty: 'Medium' },
-            { name: 'Passage 3 (Q27–40)', title: p3Title, correct: p3Correct, total: p3.length || 14, accuracy: Math.round((p3Correct / (p3.length || 14)) * 100), difficulty: 'Hard' },
-        ];
-    }, [o.answers, passages, bookNumber, testNumber]);
+    useEffect(() => {
+        let active = true;
+        const loadListeningDetails = async () => {
+            setLoading(true);
+            const paddedBook = String(bookNumber).padStart(2, '0');
+            const paddedTest = String(testNumber).padStart(12, '0');
+            const standardUuid = `c${paddedBook}00000-0000-0000-0000-${paddedTest}`;
+            const rawTestId = attemptRow?.test_id && UUID_REGEX.test(String(attemptRow.test_id))
+                ? String(attemptRow.test_id)
+                : standardUuid;
+
+            let sections: any[] = [];
+            try {
+                const { data: byTest } = await (supabase as any)
+                    .from('sections')
+                    .select('*, question_groups(*, questions(*))')
+                    .eq('test_id', rawTestId)
+                    .order('part_number', { ascending: true });
+                if (byTest && byTest.length > 0) {
+                    sections = byTest;
+                } else {
+                    const { data: byExam } = await (supabase as any)
+                        .from('sections')
+                        .select('*, question_groups(*, questions(*))')
+                        .eq('exam_id', rawTestId)
+                        .order('part_number', { ascending: true });
+                    if (byExam && byExam.length > 0) sections = byExam;
+                }
+            } catch {
+                // ignore DB errors and fall back to registry
+            }
+
+            const registryKey = `cambridge-${bookNumber}-test-${testNumber}`;
+            const reg = (tapescriptsData as Record<string, any>)[registryKey];
+            const regQuestions: Record<string, any> = reg?.questions || {};
+
+            const foundAudio = sections.find((s) => s.audio_url)?.audio_url
+                || `https://hucadzqsqsfqgmwnpipp.supabase.co/storage/v1/object/public/listening-audio/cambridge-${bookNumber}/test-${testNumber}/full_audio.mp3`;
+
+            const qMap = new Map<number, { part: number; prompt: string; correct: string; type: string; explanation?: string; excerpt?: string }>();
+            sections.forEach((sec: any) => {
+                const pNum = Number(sec.part_number) || 1;
+                (sec.question_groups || []).forEach((grp: any) => {
+                    (grp.questions || []).forEach((q: any) => {
+                        const qNum = Number(q.question_number);
+                        if (!Number.isNaN(qNum) && qNum > 0) {
+                            const regItem = regQuestions[String(qNum)];
+                            qMap.set(qNum, {
+                                part: pNum,
+                                prompt: q.prompt || q.question_text || regItem?.prompt || `Question ${qNum}`,
+                                correct: q.correct_answer || regItem?.correct_answer || '',
+                                type: grp.question_type || 'Listening',
+                                explanation: q.explanation || regItem?.explanation,
+                                excerpt: q.evidence_quote || regItem?.evidence_quote,
+                            });
+                        }
+                    });
+                });
+            });
+
+            // Fill any missing questions from registry or user answers keys (1..40)
+            const answerKeysNums = Object.keys(rawAnswersObj)
+                .map((k) => parseInt(k.replace(/^q/i, ''), 10))
+                .filter((n) => !Number.isNaN(n) && n > 0);
+            const maxQ = Math.max(40, ...Array.from(qMap.keys()), ...answerKeysNums);
+
+            const builtRows: ListeningAnswerRow[] = [];
+            for (let qNum = 1; qNum <= maxQ; qNum++) {
+                const meta = qMap.get(qNum);
+                const regItem = regQuestions[String(qNum)];
+                if (!meta && !regItem && !answerKeysNums.includes(qNum)) continue;
+
+                const userRaw = String(rawAnswersObj[qNum] ?? rawAnswersObj[String(qNum)] ?? rawAnswersObj[`q${qNum}`] ?? '').trim();
+                const correctAns = String(meta?.correct || regItem?.correct_answer || '').trim();
+                const isBlank = !userRaw;
+                const isMatch = !isBlank && Boolean(correctAns) && answersMatch(userRaw, correctAns);
+                const part = meta?.part || (qNum <= 10 ? 1 : qNum <= 20 ? 2 : qNum <= 30 ? 3 : 4);
+
+                builtRows.push({
+                    qNum,
+                    part,
+                    prompt: meta?.prompt || regItem?.prompt || `Listening Question ${qNum}`,
+                    your: userRaw || '—',
+                    correct: correctAns || '—',
+                    type: (meta?.type || 'Listening').replace(/_/g, ' '),
+                    status: isBlank ? 'unanswered' : isMatch ? 'correct' : 'incorrect',
+                    explanation: meta?.explanation || regItem?.explanation,
+                    excerpt: meta?.excerpt || regItem?.evidence_quote,
+                });
+            }
+
+            if (active) {
+                setAudioUrl(foundAudio);
+                setRows(builtRows);
+                setLoading(false);
+            }
+        };
+
+        loadListeningDetails();
+        return () => { active = false; };
+    }, [attemptRow, bookNumber, testNumber, rawAnswersObj]);
+
+    const totalQ = rows.length || Number(attemptRow?.total_questions || 40);
+    const computedCorrect = rows.filter((r) => r.status === 'correct').length;
+    const correctCount = attemptRow?.correct_count != null && rows.every((r) => r.correct === '—')
+        ? Number(attemptRow.correct_count)
+        : computedCorrect;
+    const incorrectCount = rows.filter((r) => r.status === 'incorrect').length;
+    const unansweredCount = rows.filter((r) => r.status === 'unanswered').length;
+    const accuracyPct = totalQ > 0 ? Math.round((correctCount / totalQ) * 100) : 0;
+    const mins = timeSpentSeconds ? Math.max(1, Math.round(timeSpentSeconds / 60)) : null;
+
+    const partBreakdown = [1, 2, 3, 4].map((p) => {
+        const pRows = rows.filter((r) => r.part === p);
+        const pCorrect = pRows.filter((r) => r.status === 'correct').length;
+        const pTotal = pRows.length || 10;
+        return {
+            part: p,
+            correct: pCorrect,
+            total: pTotal,
+            accuracy: pTotal > 0 ? Math.round((pCorrect / pTotal) * 100) : 0,
+        };
+    });
+
+    const filteredRows = rows.filter((r) => {
+        if (partFilter !== 'all' && r.part !== partFilter) return false;
+        if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+        return true;
+    });
+
+    if (loading) {
+        return (
+            <div className="space-y-4 animate-pulse">
+                <div className="h-28 rounded-xl bg-[#1E1E22] border border-neutral-800" />
+                <div className="h-44 rounded-xl bg-[#1E1E22] border border-neutral-800" />
+                <div className="h-72 rounded-xl bg-[#1E1E22] border border-neutral-800" />
+            </div>
+        );
+    }
 
     return (
-        <div className="space-y-4">
-            <Card title="Overview Metric Bar" subtitle="Performance snapshot vs allocated time">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-                    {[
-                        { l: 'Band Score', v: o.band.toFixed(1) },
-                        { l: 'Accuracy Rate', v: `${Math.round((o.correct / (o.total || 40)) * 100)}%` },
-                        { l: 'Correct', v: `${o.correct}/${o.total}` },
-                        { l: 'Missed / Omitted', v: `${o.incorrect} / ${o.unanswered}` },
-                        { l: 'Elapsed Duration', v: `${o.timeSpent}m / ${o.allocated}m` },
-                    ].map((m) => (
-                        <div key={m.l} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
-                            <p className="text-[10px] uppercase tracking-wider text-neutral-500">{m.l}</p>
-                            <p className="text-xl font-semibold text-white mt-1">{m.v}</p>
-                        </div>
-                    ))}
+        <div className="space-y-5">
+            <Card title="Listening Performance Snapshot" subtitle="Authentic candidate responses & accuracy telemetry">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Band Score</p>
+                        <p className="text-2xl font-bold text-sky-400 mt-1">{band.toFixed(1)}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Accuracy</p>
+                        <p className="text-2xl font-bold text-white mt-1">{accuracyPct}%</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Correct</p>
+                        <p className="text-2xl font-bold text-emerald-400 mt-1">{correctCount}/{totalQ}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Missed / Omitted</p>
+                        <p className="text-2xl font-bold text-rose-400 mt-1">{incorrectCount} / {unansweredCount}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Duration</p>
+                        <p className="text-2xl font-bold text-white mt-1">{mins ? `${mins}m` : '—'}</p>
+                    </div>
                 </div>
             </Card>
 
-            <Card title="Breakdown by Passage" subtitle="Accuracy rate and completion progress per reading passage">
-                <div className="space-y-4">
-                    {passageBreakdown.map((pb) => (
-                        <div key={pb.name} className="space-y-1.5">
+            {audioUrl && (
+                <Card title="Exam Audio Playback" subtitle={`Cambridge ${bookNumber} Listening — Test ${testNumber}`}>
+                    <div className="flex items-center gap-3 rounded-xl bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <Headphones className="w-5 h-5 text-sky-400 shrink-0" />
+                        <audio controls preload="metadata" src={audioUrl} className="w-full h-9" />
+                    </div>
+                </Card>
+            )}
+
+            <Card title="Breakdown by Listening Part" subtitle="Accuracy across Parts 1–4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {partBreakdown.map((pb) => (
+                        <div key={pb.part} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3 space-y-2">
                             <div className="flex items-center justify-between text-xs">
-                                <span className="font-semibold text-white">
-                                    {pb.name} <span className="text-slate-400 font-normal">({pb.title} • {pb.difficulty})</span>
-                                </span>
-                                <span className="font-mono text-slate-300">
-                                    {pb.correct}/{pb.total} Correct ({pb.accuracy}%)
-                                </span>
+                                <span className="font-semibold text-white">Part {pb.part}</span>
+                                <span className="font-mono text-neutral-400">{pb.correct}/{pb.total} ({pb.accuracy}%)</span>
                             </div>
                             <Bar value={pb.accuracy} max={100} color={pb.accuracy >= 70 ? '#10b981' : pb.accuracy >= 50 ? '#fbbf24' : '#ef4444'} />
                         </div>
@@ -810,205 +1029,79 @@ const ObjectiveView: React.FC<{
                 </div>
             </Card>
 
-            <Card title="Question-Type Accuracy Breakdown" subtitle="Critical gaps flagged below 60%">
-                <div className="space-y-3">
-                    {o.questionTypes.map((qt) => (
-                        <div key={qt.type}>
-                            <div className="flex items-center justify-between mb-1">
-                                <span className="text-[12px] text-neutral-300">{qt.type}</span>
-                                <span className={`text-[11px] font-mono ${qt.critical ? 'text-red-400' : 'text-neutral-400'}`}>
-                                    {qt.accuracy}% {qt.critical && '⚠️ Critical Gap'}
-                                </span>
-                            </div>
-                            <Bar value={qt.accuracy} critical={qt.critical} />
-                        </div>
-                    ))}
-                </div>
-            </Card>
-
-            <Card title="Pacing & Time Wasted Matrix" subtitle="Per-section time distribution">
-                <div className="space-y-2">
-                    {o.pacing.map((p) => (
-                        <div
-                            key={p.part}
-                            className="flex items-center justify-between rounded-lg bg-[#0D0D0E] border border-neutral-800 px-4 py-3"
-                        >
-                            <span className="text-[12px] text-neutral-300">{p.part}</span>
-                            <span className="text-[11px] font-mono text-neutral-500">{p.minutes}m · {p.avgPerQ}s/q</span>
-                            <span className={`text-[11px] font-semibold ${p.warning ? 'text-red-400' : 'text-emerald-400'}`}>
-                                {p.warning ?? 'On pace'}
-                            </span>
-                        </div>
-                    ))}
-                </div>
-            </Card>
-
-            <Card title="Interactive Answer Review" subtitle="Click any row to inspect passage context">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead>
-                            <tr className="text-[10px] uppercase tracking-wider text-neutral-500">
-                                <th className="pb-2 pr-4 font-semibold">Q#</th>
-                                <th className="pb-2 pr-4 font-semibold">Your</th>
-                                <th className="pb-2 pr-4 font-semibold">Correct</th>
-                                <th className="pb-2 pr-4 font-semibold">Type</th>
-                                <th className="pb-2 pr-4 font-semibold">Time</th>
-                                <th className="pb-2 pr-4 font-semibold">Status</th>
-                                <th className="pb-2 font-semibold">Context</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-neutral-800/70">
-                            {o.answers.map((a) => (
-                                <tr key={a.q}>
-                                    <td className="py-2 pr-4 text-xs font-mono text-neutral-400">
-                                        <div className="font-bold">Q{a.q}</div>
-                                        {a.prompt && <div className="text-[10px] text-neutral-500 font-sans truncate max-w-[140px]" title={a.prompt}>{a.prompt}</div>}
-                                    </td>
-                                    <td className="py-2 pr-4 text-xs text-neutral-300 max-w-[160px] truncate" title={a.your}>{a.your}</td>
-                                    <td className="py-2 pr-4 text-xs text-neutral-400 max-w-[160px] truncate" title={a.correct}>{a.correct}</td>
-                                    <td className="py-2 pr-4 text-xs text-neutral-500">{a.type}</td>
-                                    <td className="py-2 pr-4 text-xs font-mono text-neutral-500">{a.timeSpent}s</td>
-                                    <td className="py-2 pr-4">
-                                        <span
-                                            className={`text-[11px] font-semibold ${
-                                                a.status === 'correct'
-                                                    ? 'text-emerald-400'
-                                                    : a.status === 'incorrect'
-                                                    ? 'text-red-400'
-                                                    : 'text-neutral-500'
-                                            }`}
-                                        >
-                                            {a.status === 'correct' ? '✅ Correct' : a.status === 'incorrect' ? '❌ Missed' : '— Omitted'}
-                                        </span>
-                                    </td>
-                                    <td className="py-2">
-                                        <button
-                                            onClick={() => setPassage({
-                                                heading: `Question ${a.q}: ${a.prompt || a.type}`,
-                                                paragraph: a.tapeScriptExcerpt || o.passageCtx.paragraph,
-                                                highlight: a.correct,
-                                                trick: a.explanation || o.passageCtx.trick
-                                            })}
-                                            disabled={a.status === 'unanswered' && !a.tapeScriptExcerpt}
-                                            className="text-[11px] text-sky-400 hover:text-sky-300 disabled:opacity-40 disabled:hover:text-sky-400 cursor-pointer"
-                                        >
-                                            View Context ➔
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            </Card>
-
-            {passage && (
-                <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" onClick={() => setPassage(null)}>
-                    <div className="max-w-lg w-full rounded-2xl bg-[#1E1E22] border border-neutral-800 p-6" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-start justify-between mb-3">
-                            <h4 className="text-sm font-semibold text-white">{passage.heading}</h4>
-                            <button onClick={() => setPassage(null)} className="text-neutral-500 hover:text-white text-sm">✕</button>
-                        </div>
-                        <p className="text-sm text-neutral-300 leading-relaxed">
-                            {passage.paragraph.split(passage.highlight).map((part, i, arr) => (
-                                <React.Fragment key={i}>
-                                    {part}
-                                    {i < arr.length - 1 && (
-                                        <span className="bg-yellow-400/20 text-yellow-200 px-1 rounded border-b border-yellow-400/50">
-                                            {passage.highlight}
-                                        </span>
-                                    )}
-                                </React.Fragment>
-                            ))}
-                        </p>
-                        <div className="mt-4 rounded-lg bg-[#0D0D0E] border border-amber-500/20 p-3">
-                            <p className="text-[10px] uppercase tracking-wider text-amber-400/80 font-semibold mb-1">Paraphrase Trick</p>
-                            <p className="text-[12px] text-amber-200/90">{passage.trick}</p>
-                        </div>
+            <Card title="Question-by-Question Listening Review" subtitle="Inspect your submitted answers vs. official key">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        {(['all', 1, 2, 3, 4] as const).map((p) => (
+                            <button
+                                key={p}
+                                onClick={() => setPartFilter(p)}
+                                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                                    partFilter === p ? 'bg-sky-500 text-black' : 'bg-[#0D0D0E] border border-neutral-800 text-neutral-400 hover:text-white'
+                                }`}
+                            >
+                                {p === 'all' ? 'All Parts' : `Part ${p}`}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        {(['all', 'correct', 'incorrect', 'unanswered'] as const).map((st) => (
+                            <button
+                                key={st}
+                                onClick={() => setStatusFilter(st)}
+                                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors capitalize ${
+                                    statusFilter === st ? 'bg-amber-400 text-black' : 'bg-[#0D0D0E] border border-neutral-800 text-neutral-400 hover:text-white'
+                                }`}
+                            >
+                                {st === 'unanswered' ? 'Omitted' : st}
+                            </button>
+                        ))}
                     </div>
                 </div>
-            )}
-        </div>
-    );
-};
 
-/* ───────────────────────── Writing View ───────────────────────── */
-
-const WritingView: React.FC<{ data: WritingAnalysis }> = ({ data }) => {
-    const [sel, setSel] = React.useState<AnalysisSegment | null>(null);
-    const w = data;
-
-    return (
-        <div className="space-y-4">
-            <Card title="Official Band Descriptors" subtitle="25% weight each">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    {w.criteria.map((c) => (
-                        <div key={c.code} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
-                            <p className="text-[10px] font-mono text-amber-400">{c.code}</p>
-                            <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{c.name}</p>
-                            <p className="text-2xl font-semibold text-white mt-1">{c.band.toFixed(1)}</p>
-                            <p className="text-[10px] text-neutral-500 mt-1">{c.note}</p>
-                        </div>
-                    ))}
-                </div>
-            </Card>
-
-            <Card title="Interactive Essay Canvas" subtitle="Click any highlighted marker for instant correction">
-                <div className="text-[15px] leading-[1.8] whitespace-pre-line">
-                    {w.segments.map((s, i) => (
-                        <span
-                            key={i}
-                            className={segColor[s.kind]}
-                            onClick={() => (s.kind === 'plain' ? setSel(null) : setSel(s))}
-                            title={s.kind !== 'plain' ? segNote(s) : undefined}
-                        >
-                            {s.text}
-                        </span>
-                    ))}
-                </div>
-                <div className="mt-4 rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3 min-h-[52px]">
-                    {sel ? (
-                        <p className="text-[12px] text-neutral-300">
-                            <span className="font-semibold text-amber-300">Correction · </span>
-                            {segNote(sel)}
-                        </p>
-                    ) : (
-                        <p className="text-[12px] text-neutral-600">Select a highlighted phrase above to see the correction note.</p>
-                    )}
-                </div>
-                <div className="mt-2 flex gap-3 text-[10px] text-neutral-500">
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-red-500/30 border-b border-red-400/50" /> Grammar</span>
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-yellow-400/20 border-b border-yellow-400/40" /> Weak vocab</span>
-                    <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-emerald-500/20 border-b border-emerald-400/40" /> Band 8+ collocation</span>
-                </div>
-            </Card>
-
-            <Card title="Paragraph-by-Paragraph AI Upgrade" subtitle="Original → Band 8/9 alternative">
-                <div className="space-y-3">
-                    {w.rewrites.map((r, i) => (
-                        <div key={i} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-4 space-y-2">
-                            <p className="text-[12px] text-red-300/90"><span className="font-semibold">Original · </span>{r.original}</p>
-                            <p className="text-[12px] text-emerald-300/90"><span className="font-semibold">Upgraded · </span>{r.upgraded}</p>
-                        </div>
-                    ))}
-                </div>
-            </Card>
-
-            <Card title="Teacher Override & Audio Feedback" subtitle="Evaluator verified remarks">
-                <div className="flex items-center gap-2 mb-3">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-[11px] text-emerald-300">
-                        ✓ Evaluator Verified
-                    </span>
-                    {w.teacher.audioNote && <span className="text-[11px] text-neutral-500">Audio note attached</span>}
-                </div>
-                <p className="text-[13px] text-neutral-300 leading-relaxed mb-4">{w.teacher.remark}</p>
-                {w.teacher.audioNote && (
-                    <div className="flex items-center gap-3 rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
-                        <button className="w-9 h-9 rounded-full bg-amber-400 text-black flex items-center justify-center text-sm">▶</button>
-                        <div className="flex-1 h-2 rounded bg-neutral-800 overflow-hidden">
-                            <div className="h-full w-1/3 bg-amber-400" />
-                        </div>
-                        <span className="text-[11px] font-mono text-neutral-500">0:42 / 1:18</span>
+                {filteredRows.length === 0 ? (
+                    <p className="text-xs text-neutral-500 py-6 text-center">No questions match this filter.</p>
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                            <thead>
+                                <tr className="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-neutral-800">
+                                    <th className="pb-2 pr-3 font-semibold">Q#</th>
+                                    <th className="pb-2 pr-3 font-semibold">Prompt</th>
+                                    <th className="pb-2 pr-3 font-semibold">Your Answer</th>
+                                    <th className="pb-2 pr-3 font-semibold">Correct Key</th>
+                                    <th className="pb-2 pr-3 font-semibold">Status</th>
+                                    <th className="pb-2 font-semibold">Evidence / Rationale</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-800/70">
+                                {filteredRows.map((r) => (
+                                    <tr key={r.qNum} className="align-top">
+                                        <td className="py-2.5 pr-3 text-xs font-mono font-bold text-neutral-300 whitespace-nowrap">
+                                            Q{r.qNum}
+                                        </td>
+                                        <td className="py-2.5 pr-3 text-xs text-neutral-300 max-w-[240px]">
+                                            <p>{r.prompt}</p>
+                                            <span className="text-[10px] text-neutral-500 uppercase">{r.type}</span>
+                                        </td>
+                                        <td className="py-2.5 pr-3 text-xs font-mono text-white">{r.your}</td>
+                                        <td className="py-2.5 pr-3 text-xs font-mono text-emerald-300">{r.correct}</td>
+                                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                                            <span className={`text-[11px] font-semibold ${
+                                                r.status === 'correct' ? 'text-emerald-400' : r.status === 'incorrect' ? 'text-rose-400' : 'text-neutral-500'
+                                            }`}>
+                                                {r.status === 'correct' ? 'Correct' : r.status === 'incorrect' ? 'Missed' : 'Omitted'}
+                                            </span>
+                                        </td>
+                                        <td className="py-2.5 text-xs text-neutral-400 max-w-[280px]">
+                                            {r.excerpt && <p className="italic text-neutral-300 mb-0.5">"{r.excerpt}"</p>}
+                                            {r.explanation && <p className="text-[11px] text-neutral-500">{r.explanation}</p>}
+                                            {!r.excerpt && !r.explanation && <span>—</span>}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     </div>
                 )}
             </Card>
@@ -1016,88 +1109,814 @@ const WritingView: React.FC<{ data: WritingAnalysis }> = ({ data }) => {
     );
 };
 
-/* ───────────────────────── Speaking View ───────────────────────── */
+/* ───────────────────────── Part Practice Objective View (Reading / Listening) ───────────────────────── */
 
-const SpeakingView: React.FC<{ data: SpeakingAnalysis }> = ({ data }) => {
-    const s = data;
+const PartPracticeObjectiveView: React.FC<{
+    row: any;
+    skill: 'reading' | 'listening';
+    band: number;
+    timeSpentSeconds?: number;
+}> = ({ row, skill, band, timeSpentSeconds }) => {
+    const details = row?.detailed_results || row?.evaluation || {};
+    const userResponses = row?.user_responses || row?.answers_payload || {};
+    const rawQuestions: any[] = Array.isArray(details.questions) ? details.questions : [];
+    const [showPassage, setShowPassage] = useState(false);
+
+    const questionsList = useMemo(() => {
+        if (rawQuestions.length > 0) {
+            return rawQuestions.map((q: any, idx: number) => {
+                const qNum = Number(q.qNum ?? q.question_number ?? idx + 1);
+                const userAns = String(q.candidate_answer ?? userResponses[qNum] ?? userResponses[String(qNum)] ?? '').trim();
+                const correctAns = String(q.correct_answer ?? '').trim();
+                const isOmitted = Boolean(q.is_omitted) || !userAns;
+                const isCorrect = typeof q.is_correct === 'boolean' ? q.is_correct : (!isOmitted && answersMatch(userAns, correctAns));
+                return {
+                    qNum,
+                    prompt: q.prompt || `Question ${qNum}`,
+                    type: q.type || skillLabels[skill],
+                    userAns: userAns || '—',
+                    correctAns: correctAns || '—',
+                    status: isOmitted ? 'unanswered' as const : isCorrect ? 'correct' as const : 'incorrect' as const,
+                    explanation: q.explanation || q.evidence || '',
+                };
+            });
+        }
+        return Object.entries(userResponses).map(([k, v]) => ({
+            qNum: parseInt(k.replace(/^q/i, ''), 10) || 0,
+            prompt: `Question ${k}`,
+            type: row?.scoped_target || skillLabels[skill],
+            userAns: String(v || '—'),
+            correctAns: '—',
+            status: v ? ('correct' as const) : ('unanswered' as const),
+            explanation: '',
+        }));
+    }, [rawQuestions, userResponses, row, skill]);
+
+    const totalQ = Number(row?.total_questions || questionsList.length || 1);
+    const correctQ = Number(row?.raw_score ?? questionsList.filter((q) => q.status === 'correct').length);
+    const accPct = row?.accuracy_percentage != null
+        ? Math.round(Number(row.accuracy_percentage))
+        : Math.round((correctQ / Math.max(1, totalQ)) * 100);
+    const secs = timeSpentSeconds ?? Number(row?.time_spent_seconds || 0);
+    const mins = secs > 0 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : '—';
+
     return (
-        <div className="space-y-4">
-            <Card title="Official Speaking Score Cards" subtitle="Examiner descriptor bands">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    {s.criteria.map((c) => (
-                        <div key={c.code} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
-                            <p className="text-[10px] font-mono text-violet-400">{c.code}</p>
-                            <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{c.name}</p>
-                            <p className="text-2xl font-semibold text-white mt-1">{c.band.toFixed(1)}</p>
-                            <p className="text-[10px] text-neutral-500 mt-1">{c.note}</p>
-                        </div>
-                    ))}
-                </div>
-            </Card>
-
-            <Card title="Timecoded Waveform & Transcript" subtitle="Red flags mark pauses / filler words">
-                <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-4">
-                    <svg viewBox="0 0 600 80" className="w-full h-20" preserveAspectRatio="none">
-                        {s.waveform.map((h, i) => {
-                            const x = (i / s.waveform.length) * 600;
-                            return <rect key={i} x={x} y={40 - h / 2} width={600 / s.waveform.length - 1} height={h} fill="#a78bfa" rx="1" />;
-                        })}
-                        {s.markers.map((m, i) => {
-                            const x = (m.time / 64) * 600;
-                            return (
-                                <g key={i}>
-                                    <line x1={x} y1={0} x2={x} y2={80} stroke={m.type === 'pause' ? '#ef4444' : '#fbbf24'} strokeWidth="1.5" strokeDasharray="2 2" />
-                                    <circle cx={x} cy={6} r="3" fill={m.type === 'pause' ? '#ef4444' : '#fbbf24'} />
-                                    <title>{`${m.label}`}</title>
-                                </g>
-                            );
-                        })}
-                    </svg>
-                    <div className="mt-3 space-y-1">
-                        {s.transcript.map((t, i) => (
-                            <p key={i} className="text-[13px] leading-relaxed">
-                                {t.kind === 'plain' ? (
-                                    <span className="text-neutral-300">{t.text}</span>
-                                ) : (
-                                    <span
-                                        className={`border-b ${
-                                            t.kind === 'grammar'
-                                                ? 'text-red-300 border-red-400/50'
-                                                : 'text-yellow-200 border-yellow-400/40'
-                                        }`}
-                                        title={t.note}
-                                    >
-                                        {t.text}
-                                        {t.note ? ' ⚠️' : ''}
-                                    </span>
-                                )}
-                            </p>
-                        ))}
+        <div className="space-y-5">
+            <Card
+                title={row?.scoped_target || row?.exam_title || `${skillLabels[skill]} Practice Drill`}
+                subtitle={`${row?.drill_name || 'Part Practice'} · ${row?.source_exam || `Cambridge ${row?.book_number || ''} Test ${row?.test_number || ''}`}`}
+            >
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Drill Band</p>
+                        <p className="text-2xl font-bold text-amber-400 mt-1">{band.toFixed(1)}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Accuracy</p>
+                        <p className="text-2xl font-bold text-white mt-1">{accPct}%</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Score</p>
+                        <p className="text-2xl font-bold text-emerald-400 mt-1">{correctQ}/{totalQ}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Time Spent</p>
+                        <p className="text-2xl font-bold text-white mt-1">{mins}</p>
                     </div>
                 </div>
             </Card>
 
-            <Card title="Speech Metrics Engine" subtitle="Fluency & lexical density">
-                <div className="space-y-3">
-                    <div>
-                        <div className="flex justify-between mb-1 text-[12px]"><span className="text-neutral-300">Speech Rate (WPM)</span><span className="font-mono text-neutral-400">{s.metrics.wpm}</span></div>
-                        <Bar value={s.metrics.wpm} max={180} color="#a78bfa" />
+            {details.audio_url && (
+                <Card title="Practice Audio" subtitle={details.passage_title || row?.scoped_target}>
+                    <div className="flex items-center gap-3 rounded-xl bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <Headphones className="w-5 h-5 text-sky-400 shrink-0" />
+                        <audio controls preload="metadata" src={details.audio_url} className="w-full h-9" />
                     </div>
-                    <div>
-                        <div className="flex justify-between mb-1 text-[12px]"><span className="text-neutral-300">Pause Frequency (/min)</span><span className="font-mono text-neutral-400">{s.metrics.pauseFreq}</span></div>
-                        <Bar value={s.metrics.pauseFreq} max={8} critical={s.metrics.pauseFreq > 4} color="#a78bfa" />
+                </Card>
+            )}
+
+            {details.passage_text && (
+                <Card title={details.passage_title || 'Reading Passage Reference'} subtitle="Source passage for this drill">
+                    <button
+                        type="button"
+                        onClick={() => setShowPassage((s) => !s)}
+                        className="text-xs font-semibold text-indigo-300 hover:text-indigo-200 mb-3 cursor-pointer"
+                    >
+                        {showPassage ? 'Hide Passage Text ▲' : 'Show Passage Text ▼'}
+                    </button>
+                    {showPassage && (
+                        <div
+                            className="prose prose-invert max-w-none text-xs leading-relaxed text-slate-300 bg-[#0D0D0E] border border-neutral-800 rounded-xl p-4 max-h-[340px] overflow-y-auto custom-scrollbar"
+                            dangerouslySetInnerHTML={{ __html: details.passage_text }}
+                        />
+                    )}
+                </Card>
+            )}
+
+            <Card title="Drill Question Breakdown" subtitle="Recorded responses & official keys">
+                {questionsList.length === 0 ? (
+                    <p className="text-xs text-neutral-500 py-4">No individual question telemetry recorded for this drill.</p>
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                            <thead>
+                                <tr className="text-[10px] uppercase tracking-wider text-neutral-500 border-b border-neutral-800">
+                                    <th className="pb-2 pr-3 font-semibold">Q#</th>
+                                    <th className="pb-2 pr-3 font-semibold">Question</th>
+                                    <th className="pb-2 pr-3 font-semibold">Your Answer</th>
+                                    <th className="pb-2 pr-3 font-semibold">Correct</th>
+                                    <th className="pb-2 font-semibold">Result</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-800/70">
+                                {questionsList.map((q, idx) => (
+                                    <tr key={`${q.qNum}-${idx}`} className="align-top">
+                                        <td className="py-2.5 pr-3 text-xs font-mono font-bold text-neutral-300">Q{q.qNum}</td>
+                                        <td className="py-2.5 pr-3 text-xs text-neutral-300 max-w-[300px]">
+                                            <p>{q.prompt}</p>
+                                            {q.explanation && <p className="text-[11px] text-neutral-500 mt-1">{q.explanation}</p>}
+                                        </td>
+                                        <td className="py-2.5 pr-3 text-xs font-mono text-white">{q.userAns}</td>
+                                        <td className="py-2.5 pr-3 text-xs font-mono text-emerald-300">{q.correctAns}</td>
+                                        <td className="py-2.5 text-xs font-semibold">
+                                            <span className={
+                                                q.status === 'correct' ? 'text-emerald-400' : q.status === 'incorrect' ? 'text-rose-400' : 'text-neutral-500'
+                                            }>
+                                                {q.status === 'correct' ? 'Correct' : q.status === 'incorrect' ? 'Missed' : 'Omitted'}
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     </div>
-                    <div>
-                        <div className="flex justify-between mb-1 text-[12px]"><span className="text-neutral-300">C1/C2 Vocabulary Density</span><span className="font-mono text-neutral-400">{s.metrics.c1c2Density}%</span></div>
-                        <Bar value={s.metrics.c1c2Density} max={100} color="#a78bfa" />
-                    </div>
-                </div>
+                )}
             </Card>
         </div>
     );
 };
 
-/* ───────────────────────── Bundle View ───────────────────────── */
+/* ───────────────────────── Real Writing Detail View ───────────────────────── */
+
+interface ParsedWritingTask {
+    key: 'task1' | 'task2';
+    label: string;
+    prompt: string;
+    essayText: string;
+    wordCount: number;
+    band: number;
+    criteria: Array<{ code: string; name: string; band: number; summary?: string; booster?: string }>;
+    strengths: string[];
+    improvements: string[];
+    grammarCorrections: Array<{ original: string; suggested: string; explanation?: string }>;
+    modelAnswerEn: string;
+    modelAnswerBn: string;
+    summary: string;
+    citations: any[];
+}
+
+function parseCriterionDetails(rawCrit: any, taskEvalBand: number, isTask1: boolean): ParsedWritingTask['criteria'] {
+    if (!rawCrit) return [];
+
+    if (Array.isArray(rawCrit)) {
+        return rawCrit
+            .filter((c) => c && (c.band != null || c.score != null))
+            .map((c) => ({
+                code: String(c.code || 'CR'),
+                name: String(c.title || c.name || c.label || 'Criterion'),
+                band: Number(c.score ?? c.band ?? taskEvalBand),
+                summary: c.summary || c.note || '',
+                booster: c.bandBooster || c.booster || '',
+            }));
+    }
+
+    if (typeof rawCrit !== 'object') return [];
+
+    const pick = (keys: string[], code: string, fallbackName: string) => {
+        for (const k of keys) {
+            const v = rawCrit[k];
+            if (v !== undefined && v !== null) {
+                if (typeof v === 'number') {
+                    return { code, name: fallbackName, band: v };
+                }
+                if (typeof v === 'object') {
+                    const num = Number(v.score ?? v.band ?? taskEvalBand);
+                    return {
+                        code: String(v.code || code),
+                        name: String(v.title || v.name || fallbackName),
+                        band: Number.isNaN(num) ? taskEvalBand : num,
+                        summary: v.summary || v.feedback || v.band_descriptor_summary || '',
+                        booster: v.bandBooster || v.band_booster_tip || '',
+                    };
+                }
+            }
+        }
+        return null;
+    };
+
+    const items = [
+        pick(
+            isTask1 ? ['ta', 'taskAchievement', 'task_achievement', 'tr', 'taskResponse', 'task_response'] : ['tr', 'taskResponse', 'task_response', 'ta', 'taskAchievement', 'task_achievement'],
+            isTask1 ? 'TA' : 'TR',
+            isTask1 ? 'Task Achievement' : 'Task Response'
+        ),
+        pick(['cc', 'coherenceCohesion', 'coherence_cohesion', 'coherence'], 'CC', 'Coherence & Cohesion'),
+        pick(['lr', 'lexicalResource', 'lexical_resource', 'lexical'], 'LR', 'Lexical Resource'),
+        pick(['gra', 'grammaticalRange', 'grammatical_range', 'grammaticalAccuracy', 'grammatical_accuracy', 'grammar'], 'GRA', 'Grammatical Range & Accuracy'),
+    ].filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return items;
+}
+
+const RealWritingAnalysisView: React.FC<{
+    row: any;
+    isPartPractice: boolean;
+    band: number;
+    timeSpentSeconds?: number;
+}> = ({ row, isPartPractice, band, timeSpentSeconds }) => {
+    const [modelLang, setModelLang] = useState<'en' | 'bn'>('en');
+    const [selectedSeg, setSelectedSeg] = useState<ReturnType<typeof buildSegments>[number] | null>(null);
+
+    const tasks = useMemo<ParsedWritingTask[]>(() => {
+        if (isPartPractice) {
+            const details = row?.detailed_results || row?.evaluation || {};
+            const ev = details.evaluation || {};
+            const essayText = String(details.candidate_essay || row?.user_responses?.essay || ev.text || '');
+            const wc = Number(row?.user_responses?.wordCount || (essayText.trim() ? essayText.trim().split(/\s+/).length : 0));
+            const isT1 = Number(row?.part_number) === 1;
+            const taskBand = Number(ev.band ?? row?.band_score ?? band ?? 0);
+
+            let criteria = parseCriterionDetails(ev.criteriaDetails || ev.criteria, taskBand, isT1);
+            if (criteria.length === 0 && details.four_pillars) {
+                criteria = parseCriterionDetails(details.four_pillars, taskBand, isT1);
+            }
+
+            const rawCorrections = Array.isArray(ev.grammarCorrections)
+                ? ev.grammarCorrections
+                : (Array.isArray(details.corrections) ? details.corrections : []);
+
+            return [{
+                key: isT1 ? 'task1' : 'task2',
+                label: row?.scoped_target || (isT1 ? 'Task 1' : 'Task 2'),
+                prompt: ev.prompt || row?.exam_title || row?.scoped_target || '',
+                essayText,
+                wordCount: wc,
+                band: taskBand,
+                criteria,
+                strengths: Array.isArray(ev.strengths) ? ev.strengths : [],
+                improvements: Array.isArray(ev.improvements) ? ev.improvements : [],
+                grammarCorrections: rawCorrections.map((c: any) => ({
+                    original: c.original || '',
+                    suggested: c.suggested || c.corrected || c.correction || '',
+                    explanation: c.explanation || c.reason || '',
+                })),
+                modelAnswerEn: ev.modelAnswer?.en || details.model_answer || '',
+                modelAnswerBn: ev.modelAnswer?.bn || '',
+                summary: ev.summary || details.feedback || '',
+                citations: Array.isArray(details.textbook_citations) ? details.textbook_citations : [],
+            }];
+        }
+
+        const ev = row?.evaluation || row?.ai_evaluation || row?.answers_payload?.evaluation || {};
+        const tasksData = row?.tasks_data || row?.answers_payload?.tasks_data || {};
+        const list: ParsedWritingTask[] = [];
+
+        const buildFromSource = (key: 'task1' | 'task2'): ParsedWritingTask | null => {
+            const isT1 = key === 'task1';
+            const subEv = ev?.[key] || tasksData?.[key]?.evaluation;
+            const prompt = String(
+                (isT1 ? row?.task1_prompt : row?.task2_prompt) ||
+                tasksData?.[key]?.prompt ||
+                subEv?.prompt ||
+                ''
+            );
+            const essayText = String(
+                (isT1 ? (row?.task1_response || row?.task_1_response) : (row?.task2_response || row?.task_2_response)) ||
+                tasksData?.[key]?.essayText ||
+                subEv?.text ||
+                (!isT1 ? (row?.essayText || '') : '')
+            );
+
+            if (!essayText.trim() && !subEv) return null;
+
+            const wc = Number(
+                (isT1 ? row?.task1_word_count : row?.task2_word_count) ??
+                tasksData?.[key]?.wordCount ??
+                subEv?.wordCount ??
+                (essayText.trim() ? essayText.trim().split(/\s+/).length : 0)
+            );
+            const taskBand = Number(subEv?.band ?? row?.overall_band ?? band ?? 0);
+            let criteria = parseCriterionDetails(subEv?.criteriaDetails || subEv?.criteria, taskBand, isT1);
+            if (criteria.length === 0 && !subEv && (ev?.criteria_scores || ev?.criteria)) {
+                criteria = parseCriterionDetails(ev.criteria_scores || ev.criteria, taskBand, isT1);
+            }
+            if (criteria.length === 0) {
+                criteria = extractWritingCriteria(ev).map((c) => ({
+                    code: c.label.slice(0, 3).toUpperCase(),
+                    name: c.label,
+                    band: c.band,
+                }));
+            }
+
+            const rawCorrections = Array.isArray(subEv?.grammarCorrections)
+                ? subEv.grammarCorrections
+                : (Array.isArray(subEv?.grammar_corrections) ? subEv.grammar_corrections : []);
+
+            return {
+                key,
+                label: isT1 ? 'Task 1' : 'Task 2',
+                prompt,
+                essayText,
+                wordCount: wc,
+                band: taskBand,
+                criteria,
+                strengths: Array.isArray(subEv?.strengths) ? subEv.strengths : [],
+                improvements: Array.isArray(subEv?.improvements) ? subEv.improvements : [],
+                grammarCorrections: rawCorrections.map((c: any) => ({
+                    original: c.original || '',
+                    suggested: c.suggested || c.corrected || c.correction || '',
+                    explanation: c.explanation || c.reason || '',
+                })),
+                modelAnswerEn: subEv?.modelAnswer?.en || subEv?.model_answer?.en || ev?.band_9_full_text || '',
+                modelAnswerBn: subEv?.modelAnswer?.bn || subEv?.model_answer?.bn || '',
+                summary: subEv?.summary || ev?.summary || '',
+                citations: Array.isArray(subEv?.textbook_citations)
+                    ? subEv.textbook_citations
+                    : (Array.isArray(ev?.textbook_citations) ? ev.textbook_citations : []),
+            };
+        };
+
+        const t1 = buildFromSource('task1');
+        const t2 = buildFromSource('task2');
+        if (t1) list.push(t1);
+        if (t2) list.push(t2);
+        return list;
+    }, [row, isPartPractice, band]);
+
+    const [activeTaskKey, setActiveTaskKey] = useState<'task1' | 'task2'>(() =>
+        tasks.find((t) => t.key === 'task2')?.key || tasks[0]?.key || 'task2'
+    );
+
+    useEffect(() => {
+        if (tasks.length > 0 && !tasks.some((t) => t.key === activeTaskKey)) {
+            setActiveTaskKey(tasks[0].key);
+        }
+    }, [tasks, activeTaskKey]);
+
+    const activeTask = tasks.find((t) => t.key === activeTaskKey) || tasks[0];
+    const segments = useMemo(() => (activeTask?.essayText ? buildSegments(activeTask.essayText) : []), [activeTask?.essayText]);
+
+    const mins = timeSpentSeconds && timeSpentSeconds > 0
+        ? `${Math.floor(timeSpentSeconds / 60)}m ${String(timeSpentSeconds % 60).padStart(2, '0')}s`
+        : '—';
+
+    if (!activeTask) {
+        return (
+            <Card title="Writing Submission Details" subtitle="Stored evaluation payload">
+                <p className="text-sm text-neutral-400">No submitted essay text or evaluation criteria were recorded for this entry.</p>
+            </Card>
+        );
+    }
+
+    return (
+        <div className="space-y-5">
+            {/* KPI Summary Row */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Overall Band</p>
+                    <p className="text-3xl font-bold text-amber-400 mt-1">{band.toFixed(1)}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Active Task Band</p>
+                    <p className="text-3xl font-bold text-white mt-1">{activeTask.band.toFixed(1)}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Word Count</p>
+                    <p className="text-3xl font-bold text-white mt-1">{activeTask.wordCount}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Time Spent</p>
+                    <p className="text-3xl font-bold text-white mt-1">{mins}</p>
+                </div>
+            </div>
+
+            {/* Task Switcher when both Task 1 and Task 2 exist */}
+            {tasks.length > 1 && (
+                <div className="flex items-center gap-2">
+                    {tasks.map((t) => (
+                        <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => {
+                                setActiveTaskKey(t.key);
+                                setSelectedSeg(null);
+                            }}
+                            className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-2 ${
+                                activeTask.key === t.key
+                                    ? 'bg-amber-400 text-black'
+                                    : 'bg-[#1E1E22] border border-neutral-800 text-neutral-300 hover:text-white'
+                            }`}
+                        >
+                            <span>{t.label}</span>
+                            <span className="font-mono opacity-80">Band {t.band.toFixed(1)}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+
+            {/* 4 Official Criteria Breakdown */}
+            {activeTask.criteria.length > 0 && (
+                <Card title="Examiner Criteria Breakdown" subtitle="Official IELTS Writing descriptors">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {activeTask.criteria.map((c) => (
+                            <div key={c.code + c.name} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3.5 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-mono text-amber-400 font-bold">{c.code}</span>
+                                    <span className="text-lg font-bold text-white">{c.band.toFixed(1)}</span>
+                                </div>
+                                <p className="text-xs text-neutral-300 font-medium">{c.name}</p>
+                                {c.summary && <p className="text-[11px] text-neutral-500 leading-relaxed">{c.summary}</p>}
+                                {c.booster && <p className="text-[11px] text-amber-300/90 pt-1">Tip: {c.booster}</p>}
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
+
+            {/* Prompt & Student's Actual Essay */}
+            <Card title={`Submitted Essay — ${activeTask.label}`} subtitle={`${activeTask.wordCount} words recorded`}>
+                {activeTask.prompt && (
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3.5 mb-4">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold mb-1">Task Prompt</p>
+                        <p className="text-xs text-neutral-200 leading-relaxed whitespace-pre-wrap">{activeTask.prompt}</p>
+                    </div>
+                )}
+
+                {activeTask.essayText.trim() ? (
+                    <>
+                        <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-4 text-[14px] leading-[1.8] whitespace-pre-wrap">
+                            {segments.map((s, i) => (
+                                <span
+                                    key={i}
+                                    className={segColor[s.kind as SegmentKind] || 'text-neutral-300'}
+                                    onClick={() => (s.kind === 'plain' ? setSelectedSeg(null) : setSelectedSeg(s))}
+                                >
+                                    {s.text}
+                                </span>
+                            ))}
+                        </div>
+                        {selectedSeg && (
+                            <div className="mt-3 rounded-lg bg-[#0D0D0E] border border-amber-500/30 p-3 text-xs text-amber-200">
+                                {segNote({ text: selectedSeg.text, kind: selectedSeg.kind as SegmentKind })}
+                            </div>
+                        )}
+                    </>
+                ) : (
+                    <p className="text-xs text-neutral-500 italic">No essay text stored for this task.</p>
+                )}
+            </Card>
+
+            {/* Grammar Corrections & Examiner Summary */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <Card title="Grammar & Lexical Corrections" subtitle="Targeted improvements from your submission">
+                    {activeTask.grammarCorrections.length > 0 ? (
+                        <div className="space-y-2.5 max-h-[280px] overflow-y-auto custom-scrollbar pr-1">
+                            {activeTask.grammarCorrections.map((c, i) => (
+                                <div key={i} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3 text-xs space-y-1">
+                                    {c.original && (
+                                        <p className="text-rose-300 line-through">{c.original}</p>
+                                    )}
+                                    {c.suggested && (
+                                        <p className="text-emerald-300 font-medium">{c.suggested}</p>
+                                    )}
+                                    {c.explanation && (
+                                        <p className="text-[11px] text-neutral-400">{c.explanation}</p>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <p className="text-xs text-neutral-500">No sentence-level corrections recorded.</p>
+                    )}
+                </Card>
+
+                <Card title="Examiner Critique & Takeaways" subtitle="Strengths & next improvements">
+                    {activeTask.summary && (
+                        <p className="text-xs text-neutral-300 leading-relaxed mb-3 bg-[#0D0D0E] border border-neutral-800 rounded-lg p-3">
+                            {activeTask.summary}
+                        </p>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="rounded-lg bg-emerald-950/20 border border-emerald-800/30 p-3">
+                            <p className="text-[11px] font-bold text-emerald-300 mb-1.5">Strengths</p>
+                            {activeTask.strengths.length > 0 ? (
+                                <ul className="list-disc ml-4 space-y-1 text-xs text-emerald-200/90">
+                                    {activeTask.strengths.map((s, i) => <li key={i}>{s}</li>)}
+                                </ul>
+                            ) : (
+                                <p className="text-[11px] text-neutral-500">—</p>
+                            )}
+                        </div>
+                        <div className="rounded-lg bg-amber-950/20 border border-amber-800/30 p-3">
+                            <p className="text-[11px] font-bold text-amber-300 mb-1.5">Improvements</p>
+                            {activeTask.improvements.length > 0 ? (
+                                <ul className="list-disc ml-4 space-y-1 text-xs text-amber-200/90">
+                                    {activeTask.improvements.map((s, i) => <li key={i}>{s}</li>)}
+                                </ul>
+                            ) : (
+                                <p className="text-[11px] text-neutral-500">—</p>
+                            )}
+                        </div>
+                    </div>
+                </Card>
+            </div>
+
+            {/* Stored Model Answer (only when present in evaluation) */}
+            {(activeTask.modelAnswerEn || activeTask.modelAnswerBn) && (
+                <Card title="Model Answer (Band 8.0+)" subtitle="Stored reference sample for this prompt">
+                    <div className="flex items-center justify-end gap-1 mb-3">
+                        {activeTask.modelAnswerBn && (['en', 'bn'] as const).map((l) => (
+                            <button
+                                key={l}
+                                type="button"
+                                onClick={() => setModelLang(l)}
+                                className={`px-2.5 py-1 rounded text-[10px] font-bold uppercase cursor-pointer ${
+                                    modelLang === l ? 'bg-amber-400 text-black' : 'bg-[#0D0D0E] border border-neutral-800 text-neutral-400'
+                                }`}
+                            >
+                                {l}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-4 text-xs leading-relaxed text-neutral-300 whitespace-pre-wrap">
+                        {modelLang === 'bn' && activeTask.modelAnswerBn ? activeTask.modelAnswerBn : activeTask.modelAnswerEn}
+                    </div>
+                </Card>
+            )}
+
+            {/* Textbook Citations (if stored) */}
+            {activeTask.citations.length > 0 && (
+                <Card title="Grounded Textbook Citations" subtitle="Cambridge rules matched to this essay">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {activeTask.citations.map((cit: any, idx: number) => (
+                            <div key={cit.id || idx} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3 text-xs space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-amber-400">{cit.book_title} · {cit.chapter}, p.{cit.page}</span>
+                                    <span className="text-[10px] font-mono text-neutral-400">{cit.criterion_code || cit.rule_category}</span>
+                                </div>
+                                <p className="text-neutral-300 text-[11px]">{cit.exact_excerpt}</p>
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
+        </div>
+    );
+};
+
+/* ───────────────────────── Real Speaking Detail View ───────────────────────── */
+
+const RealSpeakingAnalysisView: React.FC<{
+    row: any;
+    isPartPractice: boolean;
+    band: number;
+    timeSpentSeconds?: number;
+}> = ({ row, isPartPractice, band, timeSpentSeconds }) => {
+    const fb = isPartPractice
+        ? (row?.detailed_results?.evaluation || row?.detailed_results || {})
+        : (row?.raw_json_feedback || row?.evaluation || row?.answers_payload?.evaluation || {});
+    const pillars = row?.detailed_results?.four_pillars || {};
+    const subScores = fb?.sub_scores || {};
+
+    const fcScore = Number(row?.fluency_score ?? fb?.fc_score ?? fb?.fcScore ?? fb?.fluency?.score ?? pillars?.fc ?? subScores?.fluency ?? 0);
+    const lrScore = Number(row?.lexical_score ?? fb?.lr_score ?? fb?.lrScore ?? fb?.lexical?.score ?? pillars?.lr ?? subScores?.lexical ?? 0);
+    const graScore = Number(row?.grammar_score ?? fb?.gra_score ?? fb?.graScore ?? fb?.grammar?.score ?? pillars?.gra ?? subScores?.grammar ?? 0);
+    const prScore = Number(row?.pronunciation_score ?? fb?.pr_score ?? fb?.prScore ?? (typeof fb?.pronunciation === 'object' ? fb.pronunciation?.score : fb?.pronunciation) ?? pillars?.pr ?? subScores?.pronunciation ?? 0);
+
+    const scoreCards = [
+        { code: 'FC', name: 'Fluency & Coherence', score: fcScore },
+        { code: 'LR', name: 'Lexical Resource', score: lrScore },
+        { code: 'GRA', name: 'Grammatical Range & Accuracy', score: graScore },
+        { code: 'PR', name: 'Pronunciation', score: prScore },
+    ].filter((c) => c.score > 0);
+
+    const questions: any[] = Array.isArray(fb?.questions) ? fb.questions : [];
+    const messages: any[] = Array.isArray(fb?.messages) ? fb.messages : [];
+    const topAudioUrl: string | null = fb?.audio_url || row?.audio_url || row?.detailed_results?.audio_url || null;
+    const rawTranscript: string = String(
+        row?.transcript ||
+        fb?.transcript ||
+        row?.detailed_results?.candidate_transcript ||
+        row?.user_responses?.transcript ||
+        ''
+    );
+
+    const subCriteriaGroups = [
+        { label: 'Fluency & Coherence', obj: fb?.fluency_subcriteria },
+        { label: 'Lexical Resource', obj: fb?.lexical_subcriteria },
+        { label: 'Grammatical Range & Accuracy', obj: fb?.grammar_subcriteria },
+        { label: 'Pronunciation', obj: fb?.pronunciation_subcriteria },
+    ].filter((g) => g.obj && typeof g.obj === 'object' && Object.keys(g.obj).length > 0);
+
+    const strengths: string[] = Array.isArray(fb?.strengths) ? fb.strengths : [];
+    const improvements: string[] = Array.isArray(fb?.improvements) ? fb.improvements : [];
+    const overallFeedback: string = String(fb?.feedback || row?.detailed_results?.feedback || '');
+    const corrections: any[] = Array.isArray(fb?.corrections) ? fb.corrections : [];
+    const secs = timeSpentSeconds ?? Number(row?.time_spent_seconds || fb?.duration_seconds || 0);
+    const durationLabel = secs > 0 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : '—';
+
+    return (
+        <div className="space-y-5">
+            {/* Top Speaking KPIs */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Speaking Band</p>
+                    <p className="text-3xl font-bold text-violet-400 mt-1">{band.toFixed(1)}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Speech Rate</p>
+                    <p className="text-3xl font-bold text-white mt-1">{fb?.wpm ? `${Math.round(fb.wpm)} WPM` : '—'}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Pronunciation Acc.</p>
+                    <p className="text-3xl font-bold text-white mt-1">{fb?.pronunciationAccuracy ? `${Math.round(fb.pronunciationAccuracy)}%` : '—'}</p>
+                </div>
+                <div className="rounded-xl bg-[#1E1E22] border border-neutral-800 p-4">
+                    <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Duration</p>
+                    <p className="text-3xl font-bold text-white mt-1">{durationLabel}</p>
+                </div>
+            </div>
+
+            {/* 4 Pillar Score Cards */}
+            {scoreCards.length > 0 && (
+                <Card title="Official Speaking Score Cards" subtitle="Examiner 4-pillar breakdown">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {scoreCards.map((c) => (
+                            <div key={c.code} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3.5 space-y-1">
+                                <p className="text-[10px] font-mono text-violet-400 font-bold">{c.code}</p>
+                                <p className="text-xs text-neutral-400 truncate">{c.name}</p>
+                                <p className="text-2xl font-bold text-white">{c.score.toFixed(1)}</p>
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
+
+            {/* Top-Level Audio Playback if present */}
+            {topAudioUrl && (
+                <Card title="Session Audio Recording" subtitle="Recorded candidate audio">
+                    <div className="flex items-center gap-3 rounded-xl bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <Volume2 className="w-5 h-5 text-violet-400 shrink-0" />
+                        <audio controls preload="metadata" src={topAudioUrl} className="w-full h-9" />
+                    </div>
+                </Card>
+            )}
+
+            {/* Per-Question Breakdown (Multi-question Speaking Mock) */}
+            {questions.length > 0 && (
+                <Card title="Question-by-Question Speaking Review" subtitle="Real candidate transcripts, audio & examiner critiques">
+                    <div className="space-y-3">
+                        {questions.map((q: any, idx: number) => {
+                            const qAudio = q.candidateAudioUrl || q.audioUrl || q.candidate_audio_url || null;
+                            const isOmitted = q.status === 'omitted';
+                            return (
+                                <div key={q.question_id || idx} className="rounded-xl bg-[#0D0D0E] border border-neutral-800 p-4 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-300">
+                                                PART {q.part || 1} · Q{(q.questionIndex ?? idx) + 1}
+                                            </span>
+                                            {q.wpm > 0 && (
+                                                <span className="text-[11px] font-mono text-neutral-400">{Math.round(q.wpm)} WPM</span>
+                                            )}
+                                        </div>
+                                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                            isOmitted ? 'bg-amber-500/10 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                        }`}>
+                                            {isOmitted ? 'Omitted' : 'Recorded'}
+                                        </span>
+                                    </div>
+                                    <p className="text-xs font-semibold text-white">{q.prompt}</p>
+                                    {qAudio && (
+                                        <audio controls preload="metadata" src={qAudio} className="w-full h-8" />
+                                    )}
+                                    {q.transcriptText ? (
+                                        <p className="text-xs text-neutral-300 leading-relaxed bg-[#15181E] border border-neutral-800 rounded-lg p-3 whitespace-pre-wrap">
+                                            {q.transcriptText}
+                                        </p>
+                                    ) : (
+                                        <p className="text-[11px] text-neutral-500 italic">No speech transcript captured for this prompt.</p>
+                                    )}
+                                    {q.modelAnswerText && (
+                                        <div className="rounded-lg bg-emerald-950/20 border border-emerald-800/30 p-3 text-xs text-emerald-200/90">
+                                            <span className="font-bold text-emerald-300 block text-[10px] uppercase mb-1">Band 8.5+ Upgrade</span>
+                                            {q.modelAnswerText}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </Card>
+            )}
+
+            {/* Transcript / Partner Messages fallback when questions array is not present */}
+            {questions.length === 0 && (messages.length > 0 || rawTranscript.trim().length > 0) && (
+                <Card title="Recorded Speaking Transcript" subtitle="Actual session dialogue">
+                    {messages.length > 0 ? (
+                        <div className="space-y-2 max-h-[340px] overflow-y-auto custom-scrollbar pr-1">
+                            {messages.map((m: any, idx: number) => {
+                                const isAi = m.sender === 'ai' || m.role === 'ai' || m.role === 'assistant';
+                                return (
+                                    <div key={m.id || idx} className={`rounded-lg p-3 text-xs border ${
+                                        isAi ? 'bg-[#0D0D0E] border-neutral-800 text-neutral-300' : 'bg-violet-950/20 border-violet-800/30 text-violet-100'
+                                    }`}>
+                                        <span className="text-[10px] uppercase font-bold block mb-0.5 text-neutral-400">
+                                            {isAi ? 'Examiner' : 'Candidate'}
+                                        </span>
+                                        {m.text || m.content}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : (
+                        <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-4 text-xs leading-relaxed text-neutral-300 whitespace-pre-wrap max-h-[340px] overflow-y-auto custom-scrollbar">
+                            {rawTranscript}
+                        </div>
+                    )}
+                </Card>
+            )}
+
+            {/* Sub-Criteria Grounding (15 IELTS Speaking Sub-dimensions when present) */}
+            {subCriteriaGroups.length > 0 && (
+                <Card title="Detailed Speaking Sub-Criteria" subtitle="Examiner diagnostic evidence">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {subCriteriaGroups.map((grp) => (
+                            <div key={grp.label} className="rounded-xl bg-[#0D0D0E] border border-neutral-800 p-4 space-y-2.5">
+                                <p className="text-xs font-bold text-violet-300">{grp.label}</p>
+                                {Object.entries(grp.obj).map(([subKey, val]: [string, any]) => (
+                                    <div key={subKey} className="border-t border-neutral-800/80 pt-2 text-xs space-y-1">
+                                        <div className="flex items-center justify-between">
+                                            <span className="capitalize font-medium text-neutral-200">{subKey.replace(/_/g, ' ')}</span>
+                                            {val?.score != null && (
+                                                <span className="font-mono font-bold text-white">{Number(val.score).toFixed(1)}</span>
+                                            )}
+                                        </div>
+                                        {val?.proof_text && <p className="text-[11px] text-neutral-400">{val.proof_text}</p>}
+                                        {val?.evidence_quote && <p className="text-[11px] italic text-neutral-300">"{val.evidence_quote}"</p>}
+                                        {val?.correction_or_tip && <p className="text-[11px] text-emerald-300">Tip: {val.correction_or_tip}</p>}
+                                    </div>
+                                ))}
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
+
+            {/* Examiner Overall Feedback, Strengths, Improvements & Corrections */}
+            {(overallFeedback || strengths.length > 0 || improvements.length > 0 || corrections.length > 0) && (
+                <Card title="Examiner Feedback & Recommendations" subtitle="Stored speaking evaluation notes">
+                    {overallFeedback && (
+                        <p className="text-xs text-neutral-300 leading-relaxed mb-3 bg-[#0D0D0E] border border-neutral-800 rounded-lg p-3">
+                            {overallFeedback}
+                        </p>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {strengths.length > 0 && (
+                            <div className="rounded-lg bg-emerald-950/20 border border-emerald-800/30 p-3">
+                                <p className="text-[11px] font-bold text-emerald-300 mb-1.5">Strengths</p>
+                                <ul className="list-disc ml-4 space-y-1 text-xs text-emerald-200/90">
+                                    {strengths.map((s, i) => <li key={i}>{s}</li>)}
+                                </ul>
+                            </div>
+                        )}
+                        {improvements.length > 0 && (
+                            <div className="rounded-lg bg-amber-950/20 border border-amber-800/30 p-3">
+                                <p className="text-[11px] font-bold text-amber-300 mb-1.5">Improvements</p>
+                                <ul className="list-disc ml-4 space-y-1 text-xs text-amber-200/90">
+                                    {improvements.map((s, i) => <li key={i}>{s}</li>)}
+                                </ul>
+                            </div>
+                        )}
+                    </div>
+                    {corrections.length > 0 && (
+                        <div className="mt-3 space-y-2">
+                            {corrections.map((c: any, idx: number) => (
+                                <div key={idx} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3 text-xs flex flex-wrap gap-2">
+                                    <span className="text-rose-300 line-through">{c.said || c.original}</span>
+                                    <span className="text-neutral-500">→</span>
+                                    <span className="text-emerald-300 font-medium">{c.try || c.suggested || c.corrected}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </Card>
+            )}
+        </div>
+    );
+};
+
+/* ───────────────────────── Bundle View (Timed Bundles) ───────────────────────── */
 
 const RadarChart: React.FC<{ radar: Record<IeltsSkill, number> }> = ({ radar }) => {
     const skills: IeltsSkill[] = ['listening', 'reading', 'writing', 'speaking'];
@@ -1149,9 +1968,67 @@ const BundleView: React.FC<{ data: BundleAnalysis }> = ({ data }) => {
 
     const renderDetail = () => {
         const synth: IeltsAttempt = { id: 0, skill: section.skill, band: section.band, date: '', bundle: b.label };
-        if (section.skill === 'writing') return <WritingView data={buildWriting(synth)} />;
-        if (section.skill === 'speaking') return <SpeakingView data={buildSpeaking(synth)} />;
-        return <ObjectiveView data={buildObjective(synth)} />;
+        if (section.skill === 'writing') {
+            const w: WritingAnalysis = buildWriting(synth);
+            return (
+                <div className="space-y-4">
+                    <Card title="Official Band Descriptors" subtitle="25% weight each">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            {w.criteria.map((c) => (
+                                <div key={c.code} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                                    <p className="text-[10px] font-mono text-amber-400">{c.code}</p>
+                                    <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{c.name}</p>
+                                    <p className="text-2xl font-semibold text-white mt-1">{c.band.toFixed(1)}</p>
+                                    <p className="text-[10px] text-neutral-500 mt-1">{c.note}</p>
+                                </div>
+                            ))}
+                        </div>
+                    </Card>
+                </div>
+            );
+        }
+        if (section.skill === 'speaking') {
+            const s: SpeakingAnalysis = buildSpeaking(synth);
+            return (
+                <div className="space-y-4">
+                    <Card title="Official Speaking Score Cards" subtitle="Examiner descriptor bands">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            {s.criteria.map((c) => (
+                                <div key={c.code} className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                                    <p className="text-[10px] font-mono text-violet-400">{c.code}</p>
+                                    <p className="text-[11px] text-neutral-400 mt-0.5 truncate">{c.name}</p>
+                                    <p className="text-2xl font-semibold text-white mt-1">{c.band.toFixed(1)}</p>
+                                    <p className="text-[10px] text-neutral-500 mt-1">{c.note}</p>
+                                </div>
+                            ))}
+                        </div>
+                    </Card>
+                </div>
+            );
+        }
+        const o: ObjectiveAnalysis = buildObjective(synth);
+        return (
+            <Card title="Section Snapshot" subtitle={section.label}>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Band</p>
+                        <p className="text-xl font-semibold text-white mt-1">{o.band.toFixed(1)}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Correct</p>
+                        <p className="text-xl font-semibold text-white mt-1">{o.correct}/{o.total}</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Time</p>
+                        <p className="text-xl font-semibold text-white mt-1">{o.timeSpent}m</p>
+                    </div>
+                    <div className="rounded-lg bg-[#0D0D0E] border border-neutral-800 p-3">
+                        <p className="text-[10px] uppercase tracking-wider text-neutral-500">Status</p>
+                        <p className="text-xl font-semibold text-emerald-400 mt-1">{attemptStatus(o.band).label}</p>
+                    </div>
+                </div>
+            </Card>
+        );
     };
 
     return (
@@ -1205,14 +2082,16 @@ const BundleView: React.FC<{ data: BundleAnalysis }> = ({ data }) => {
 /* ───────────────────────── Main Modal ───────────────────────── */
 
 export interface IELTSAnalysisViewProps {
-    isModal?: boolean; // true when opened from History Matrix, false when embedded in post-submission
+    isModal?: boolean;
     attemptId?: number | string;
     bundleId?: IeltsBundleId;
+    sourceTable?: SourceTable;
+    attemptRecord?: any;
     bookNumber?: number;
     testNumber?: number;
     answersPayload?: any;
     skillModule?: 'reading' | 'listening' | 'writing' | 'speaking';
-    scopedPassage?: number; // 1, 2, or 3 (Undefined for full mock tests)
+    scopedPassage?: number;
     title?: string;
     timeSpent?: number; // seconds
     bandScoreProp?: number;
@@ -1225,6 +2104,8 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
     isModal = false,
     attemptId,
     bundleId,
+    sourceTable,
+    attemptRecord,
     bookNumber,
     testNumber,
     answersPayload,
@@ -1237,26 +2118,169 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
     onClose,
     onRetake,
 }) => {
-    const parsedUserAnswers = useMemo(() => {
-        if (!answersPayload) return {};
-        if (typeof answersPayload === 'object') return answersPayload;
-        try {
-            return JSON.parse(answersPayload as unknown as string);
-        } catch (e) {
-            console.error('Failed to parse answersPayload:', e);
-            return {};
-        }
-    }, [answersPayload]);
-
-    const rawData = React.useMemo<ResolvedAnalysis>(
-        () => resolveAnalysis({ attemptId: typeof attemptId === 'number' ? attemptId : undefined, bundleId }, readAttempts()),
-        [attemptId, bundleId],
+    const { cleanId, resolvedTable, isUuid } = useMemo(
+        () => parseAttemptTarget(attemptId, sourceTable, skillModule, attemptRecord),
+        [attemptId, sourceTable, skillModule, attemptRecord]
     );
 
-    const [realObjective, setRealObjective] = useState<ObjectiveAnalysis | null>(null);
-    const [scoreViewMode, setScoreViewMode] = useState<'ai' | 'teacher'>('ai');
+    const [fetchedRow, setFetchedRow] = useState<any>(() => attemptRecord?.rawRow || attemptRecord || null);
+    const [loadingRow, setLoadingRow] = useState<boolean>(false);
 
-    React.useEffect(() => {
+    // Hydrate from localAttempts if no attemptRecord was passed
+    const localMatch = useMemo(() => {
+        if (attemptRecord || !attemptId) return null;
+        return readAttempts().find((a) => String(a.id) === String(attemptId) || String(a.id) === cleanId) || null;
+    }, [attemptRecord, attemptId, cleanId]);
+
+    useEffect(() => {
+        setFetchedRow(attemptRecord?.rawRow || attemptRecord || localMatch || null);
+    }, [attemptRecord, localMatch, attemptId]);
+
+    // Query Supabase directly across all 4 source tables when opening a UUID report
+    useEffect(() => {
+        if (bundleId || !isUuid) return;
+        let isMounted = true;
+        const fetchRealRow = async () => {
+            setLoadingRow(true);
+            try {
+                const { data: { session } } = await supabase.auth.getSession();
+                const currentUserId = session?.user?.id;
+                let query = (supabase as any)
+                    .from(resolvedTable === 'local' ? 'exam_attempts' : resolvedTable)
+                    .select('*')
+                    .eq('id', cleanId);
+                if (currentUserId) {
+                    query = query.eq('user_id', currentUserId);
+                }
+                const { data, error } = await query.maybeSingle();
+                if (!error && data && isMounted) {
+                    setFetchedRow(data);
+                }
+            } catch (err) {
+                console.warn('[IELTSAnalysisView] Failed fetching row:', err);
+            } finally {
+                if (isMounted) setLoadingRow(false);
+            }
+        };
+        fetchRealRow();
+        return () => { isMounted = false; };
+    }, [bundleId, isUuid, resolvedTable, cleanId]);
+
+    const activeRow = fetchedRow || attemptRecord?.rawRow || attemptRecord || localMatch || null;
+
+    // Bundle-only fallback path (for Timed Bundles cards)
+    const bundleAnalysisData = useMemo(() => {
+        if (!bundleId) return null;
+        return resolveAnalysis({ bundleId }, readAttempts());
+    }, [bundleId]);
+
+    // Determine effective skill accurately — NEVER force Listening/Writing/Speaking to 'reading'
+    const effectiveSkill: IeltsSkill = useMemo(() => {
+        if (skillModule) return skillModule;
+        if (attemptRecord?.skill) return attemptRecord.skill;
+        if (activeRow?.module) return String(activeRow.module).toLowerCase() as IeltsSkill;
+        if (resolvedTable === 'writing_submissions') return 'writing';
+        if (resolvedTable === 'speaking_submissions') return 'speaking';
+        return 'reading';
+    }, [skillModule, attemptRecord?.skill, activeRow?.module, resolvedTable]);
+
+    const parsedBook = Number(
+        bookNumber ??
+        activeRow?.book_number ??
+        activeRow?.book_or_set_number ??
+        attemptRecord?.book_number ??
+        (String(propsTitle || activeRow?.title || activeRow?.exam_title || '').match(/Cambridge\s*(\d+)/i)?.[1] || 7)
+    );
+    const parsedTest = Number(
+        testNumber ??
+        activeRow?.test_number ??
+        attemptRecord?.test_number ??
+        (String(propsTitle || activeRow?.title || activeRow?.exam_title || '').match(/Test\s*(\d+)/i)?.[1] || 1)
+    );
+
+    const parsedUserAnswers = useMemo(() => {
+        const raw = answersPayload ?? activeRow?.answers_payload ?? activeRow?.user_responses ?? activeRow?.raw_answers;
+        if (!raw) return {};
+        if (typeof raw === 'object') return raw;
+        try {
+            return JSON.parse(raw as unknown as string);
+        } catch {
+            return {};
+        }
+    }, [answersPayload, activeRow]);
+
+    const title = useMemo(() => {
+        if (bundleAnalysisData?.title) return bundleAnalysisData.title;
+        if (propsTitle) return propsTitle;
+        if (activeRow?.exam_title) return activeRow.exam_title;
+        if (activeRow?.title) return activeRow.title;
+        if (activeRow?.question_prompt) return activeRow.question_prompt;
+        if (bookNumber && testNumber) {
+            return `Cambridge IELTS ${parsedBook} ${skillLabels[effectiveSkill]} — Test ${parsedTest}`;
+        }
+        return `${skillLabels[effectiveSkill]} Report Analysis`;
+    }, [bundleAnalysisData?.title, propsTitle, activeRow, bookNumber, testNumber, parsedBook, parsedTest, effectiveSkill]);
+
+    // Teacher review & band resolution (ZERO fake +0.5 simulation)
+    const rawAiBand = useMemo(() => {
+        if (bundleAnalysisData?.bundle) return bundleAnalysisData.bundle.verdict.prediction ?? 0;
+        const val =
+            activeRow?.overall_band ??
+            activeRow?.band_score ??
+            attemptRecord?.aiBand ??
+            bandScoreProp ??
+            attemptRecord?.band ??
+            0;
+        return Number(val) || 0;
+    }, [bundleAnalysisData, activeRow, attemptRecord, bandScoreProp]);
+
+    const teacherOverrideBand = useMemo(() => {
+        const raw = activeRow?.teacher_override_band ?? attemptRecord?.teacher_override_band;
+        return raw != null && Number(raw) > 0 ? Number(raw) : null;
+    }, [activeRow, attemptRecord]);
+
+    const isTeacherVerified = Boolean(
+        activeRow?.review_status === 'teacher_verified' ||
+        attemptRecord?.review_status === 'teacher_verified' ||
+        teacherOverrideBand != null
+    );
+    const teacherFeedback = activeRow?.teacher_feedback ?? attemptRecord?.teacher_feedback ?? null;
+    const reviewedByEmail = activeRow?.reviewed_by_email ?? attemptRecord?.reviewed_by_email ?? null;
+    const reviewedAt = activeRow?.reviewed_at ?? attemptRecord?.reviewed_at ?? null;
+
+    const [scoreViewMode, setScoreViewMode] = useState<'ai' | 'teacher'>(() =>
+        isTeacherVerified && teacherOverrideBand != null ? 'teacher' : 'ai'
+    );
+
+    useEffect(() => {
+        if (isTeacherVerified && teacherOverrideBand != null) {
+            setScoreViewMode('teacher');
+        } else {
+            setScoreViewMode('ai');
+        }
+    }, [isTeacherVerified, teacherOverrideBand]);
+
+    const headerBand =
+        isTeacherVerified && teacherOverrideBand != null && scoreViewMode === 'teacher'
+            ? teacherOverrideBand
+            : rawAiBand;
+
+    const resolvedTimeSpentSeconds = useMemo(() => {
+        if (timeSpent && timeSpent > 0) return timeSpent;
+        const ev = activeRow?.evaluation || activeRow?.raw_json_feedback || {};
+        const secs = Number(
+            activeRow?.time_spent_seconds ??
+            ev?.time_spent_seconds ??
+            ev?.duration_seconds ??
+            attemptRecord?.timeSpentSeconds ??
+            (attemptRecord?.timeSpent ? attemptRecord.timeSpent * 60 : 0)
+        );
+        return secs > 0 ? secs : undefined;
+    }, [timeSpent, activeRow, attemptRecord]);
+
+    const resolvedScoreProp = scoreProp ?? activeRow?.correct_count ?? activeRow?.raw_score ?? attemptRecord?.score;
+
+    useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Escape') onClose?.();
         };
@@ -1264,270 +2288,7 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
         return () => window.removeEventListener('keydown', onKey);
     }, [onClose]);
 
-    // Query Supabase for candidate's actual exam attempt and questions
-    useEffect(() => {
-        let isMounted = true;
-        const fetchRealExamData = async () => {
-            try {
-                const { data: { session } } = await supabase.auth.getSession();
-                const currentUserId = session?.user?.id;
-
-                let attemptRow: any = null;
-                if (attemptId) {
-                    const isUuid = typeof attemptId === 'string' && attemptId.includes('-');
-                    if (isUuid) {
-                        let attQuery = (supabase as any)
-                            .from('exam_attempts')
-                            .select('*')
-                            .eq('id', attemptId);
-                        if (currentUserId) {
-                            attQuery = attQuery.eq('user_id', currentUserId);
-                        }
-                        const { data: att } = await attQuery.maybeSingle();
-                        attemptRow = att;
-                    }
-                }
-                if (!attemptRow && currentUserId && (rawData.skill === 'reading' || rawData.skill === 'listening')) {
-                    const { data: latest } = await applySupabaseWorkspaceFilter(
-                        (supabase as any)
-                            .from('exam_attempts')
-                            .select('*')
-                            .eq('module', rawData.skill)
-                            .eq('user_id', currentUserId)
-                    )
-                        .order('created_at', { ascending: false })
-                        .limit(1)
-                        .maybeSingle();
-                    attemptRow = latest;
-                }
-
-                if (!attemptRow) return;
-
-                const userAnswers: Record<string, string> = attemptRow.answers_payload || {};
-                const testId = attemptRow.test_id || '';
-                const module = attemptRow.module;
-
-                let sectionsOrPassages: any[] = [];
-                if (module === 'listening') {
-                    const { data: sec } = await (supabase as any)
-                        .from('sections')
-                        .select('*, question_groups(*, questions(*))')
-                        .or(`test_id.ilike.%${testId}%,exam_id.ilike.%${testId}%`)
-                        .order('part_number', { ascending: true });
-                    sectionsOrPassages = sec || [];
-                } else if (module === 'reading') {
-                    const { data: pas } = await (supabase as any)
-                        .from('passages')
-                        .select('*, question_groups(*, questions(*))')
-                        .or(`test_id.ilike.%${testId}%,exam_id.ilike.%${testId}%`)
-                        .order('part_number', { ascending: true });
-                    sectionsOrPassages = pas || [];
-                }
-
-                const allQuestions: Array<{ qNum: number; prompt: string; type: string; correct: string; explanation?: string; partName: string }> = [];
-                sectionsOrPassages.forEach((sec: any) => {
-                    const groups = sec.question_groups || [];
-                    groups.forEach((g: any) => {
-                        const qs = g.questions || [];
-                        qs.forEach((q: any) => {
-                            const qNum = q.question_number || (allQuestions.length + 1);
-                            allQuestions.push({
-                                qNum,
-                                prompt: q.prompt || `Question ${qNum}`,
-                                type: g.question_type || 'Completion',
-                                correct: q.correct_answer || '',
-                                explanation: q.explanation || '',
-                                partName: sec.passage_title || `Part ${sec.part_number || 1}`
-                            });
-                        });
-                    });
-                });
-
-                if (allQuestions.length === 0) return;
-
-                allQuestions.sort((a, b) => a.qNum - b.qNum);
-                const normalize = (v: string) => (v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-                let correctCount = 0;
-                let incorrectCount = 0;
-                let unansweredCount = 0;
-
-                const answers: ObjectiveAnswer[] = allQuestions.map((q) => {
-                    const userRaw = (userAnswers[q.qNum] || userAnswers[String(q.qNum)] || '').trim();
-                    const isBlank = !userRaw;
-                    const isMatch = !isBlank && normalize(userRaw) === normalize(q.correct);
-                    if (isBlank) unansweredCount++;
-                    else if (isMatch) correctCount++;
-                    else incorrectCount++;
-
-                    return {
-                        q: q.qNum,
-                        your: userRaw || '(No answer provided)',
-                        correct: q.correct || '—',
-                        type: q.type,
-                        timeSpent: Math.round(attemptRow.time_spent_seconds ? attemptRow.time_spent_seconds / allQuestions.length : 45),
-                        status: isBlank ? 'unanswered' : isMatch ? 'correct' : 'incorrect',
-                        prompt: q.prompt,
-                        explanation: q.explanation,
-                        tapeScriptExcerpt: q.explanation || q.prompt
-                    };
-                });
-
-                const typeMap: Record<string, { total: number; correct: number }> = {};
-                answers.forEach((ans) => {
-                    if (!typeMap[ans.type]) typeMap[ans.type] = { total: 0, correct: 0 };
-                    typeMap[ans.type].total += 1;
-                    if (ans.status === 'correct') typeMap[ans.type].correct += 1;
-                });
-
-                const questionTypes = Object.entries(typeMap).map(([type, stats]) => {
-                    const acc = Math.round((stats.correct / (stats.total || 1)) * 100);
-                    return {
-                        type,
-                        accuracy: acc,
-                        count: stats.total,
-                        critical: acc < 60
-                    };
-                });
-
-                if (isMounted) {
-                    setRealObjective({
-                        band: Number(attemptRow.band_score) || rawData.objective?.band || 6.5,
-                        correct: correctCount,
-                        incorrect: incorrectCount,
-                        unanswered: unansweredCount,
-                        total: allQuestions.length,
-                        timeSpent: Math.round((attemptRow.time_spent_seconds || 1800) / 60),
-                        allocated: rawData.objective?.allocated || 60,
-                        questionTypes: questionTypes.length > 0 ? questionTypes : (rawData.objective?.questionTypes || []),
-                        pacing: rawData.objective?.pacing || [],
-                        answers,
-                        passageCtx: rawData.objective?.passageCtx || {
-                            heading: `${rawData.title || 'Official'} Context`,
-                            paragraph: 'Official exam passage and transcript telemetry.',
-                            highlight: '',
-                            trick: 'Pay attention to synonyms and grammatical shifts.'
-                        }
-                    });
-                }
-            } catch (err) {
-                console.warn('[IELTSAnalysisView] Real exam data ingestion note:', err);
-            }
-        };
-
-        fetchRealExamData();
-        return () => { isMounted = false; };
-    }, [attemptId, rawData.skill, rawData.title]);
-
-    const parsedBook = bookNumber || parseInt(((propsTitle || rawData.title) || '').match(/Cambridge\s*(\d+)/i)?.[1] || '7', 10);
-    const parsedTest = testNumber || parseInt(((propsTitle || rawData.title) || '').match(/Test\s*(\d+)/i)?.[1] || '1', 10);
-    const effectiveSkill = skillModule || (bookNumber ? 'reading' : rawData.skill || 'reading');
-    const title = propsTitle || ((bookNumber && testNumber)
-        ? `Cambridge IELTS ${parsedBook} — Test ${parsedTest}`
-        : (rawData.title ?? (rawData.skill ? skillLabels[rawData.skill] : 'Cambridge IELTS Test Results')));
-
-    const {
-        passages: examPassages,
-        questions: examQuestions,
-        correctCount: examCorrectCount,
-        bandScore: examBandScore,
-    } = useExamData({
-        bookNumber: parsedBook,
-        testNumber: parsedTest,
-        module: effectiveSkill,
-        attemptId,
-        initialAnswers: parsedUserAnswers,
-        testTitle: title,
-    });
-
-    useEffect(() => {
-        if (effectiveSkill === 'reading' && examQuestions && examQuestions.length > 0) {
-            let correctCount = 0;
-            let incorrectCount = 0;
-            let unansweredCount = 0;
-
-            const answers: ObjectiveAnswer[] = examQuestions.map((q) => {
-                const userRaw = (q.candidate_answer || '').trim();
-                const isBlank = !userRaw;
-                const isMatch = Boolean(q.is_correct);
-                if (isBlank) unansweredCount++;
-                else if (isMatch) correctCount++;
-                else incorrectCount++;
-
-                return {
-                    q: q.question_number,
-                    your: userRaw || '(No answer provided)',
-                    correct: q.correct_answer || '—',
-                    type: q.question_type || 'Reading Question',
-                    timeSpent: 45,
-                    status: isBlank ? 'unanswered' : isMatch ? 'correct' : 'incorrect',
-                    prompt: q.prompt || q.prompt_text,
-                    explanation: q.explanation?.why_correct,
-                    tapeScriptExcerpt: q.explanation?.passage_evidence
-                };
-            });
-
-            const typeMap: Record<string, { total: number; correct: number }> = {};
-            answers.forEach((ans) => {
-                if (!typeMap[ans.type]) typeMap[ans.type] = { total: 0, correct: 0 };
-                typeMap[ans.type].total += 1;
-                if (ans.status === 'correct') typeMap[ans.type].correct += 1;
-            });
-
-            const questionTypes = Object.entries(typeMap).map(([type, stats]) => {
-                const acc = Math.round((stats.correct / (stats.total || 1)) * 100);
-                return {
-                    type,
-                    accuracy: acc,
-                    count: stats.total,
-                    critical: acc < 60
-                };
-            });
-
-            setRealObjective({
-                band: bandScoreProp || examBandScore || 6.5,
-                correct: scoreProp !== undefined ? scoreProp : correctCount,
-                incorrect: incorrectCount,
-                unanswered: unansweredCount,
-                total: examQuestions.length,
-                timeSpent: timeSpent ? Math.round(timeSpent / 60) : 60,
-                allocated: 60,
-                questionTypes,
-                pacing: [
-                    { part: 'Passage 1 (Q1-13)', minutes: 18, avgPerQ: 83 },
-                    { part: 'Passage 2 (Q14-26)', minutes: 20, avgPerQ: 92 },
-                    { part: 'Passage 3 (Q27-40)', minutes: 22, avgPerQ: 94 },
-                ],
-                answers,
-                passageCtx: {
-                    heading: `${title} Context`,
-                    paragraph: examPassages[0]?.sections?.[0]?.content || 'Authentic Cambridge Reading telemetry.',
-                    highlight: '',
-                    trick: 'Focus on contextual synonyms and grammatical paraphrase.'
-                }
-            });
-        }
-    }, [effectiveSkill, examQuestions, examPassages, examBandScore, bandScoreProp, scoreProp, timeSpent, title]);
-
-    const data: ResolvedAnalysis = {
-        ...rawData,
-        objective: realObjective || rawData.objective
-    };
-
-    const rawAiBand =
-        bandScoreProp !== undefined
-            ? bandScoreProp
-            : data.kind === 'bundle'
-            ? data.bundle?.verdict.prediction ?? 0
-            : data.kind === 'objective'
-            ? data.objective?.band ?? 0
-            : data.kind === 'writing'
-            ? data.writing?.band ?? 0
-            : data.speaking?.band ?? 0;
-            
-    // If teacher verified, simulated +0.5 band increase
-    const teacherBand = Math.min(9.0, rawAiBand + 0.5);
-    const headerBand = scoreViewMode === 'teacher' ? teacherBand : rawAiBand;
+    const isPartPractice = resolvedTable === 'part_practice_attempts';
 
     const innerModalCanvas = (
         <div
@@ -1543,7 +2304,7 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
                         <button
                             onClick={onClose}
                             className="p-1.5 rounded-lg border border-[#222732] bg-[#0D0F12] hover:bg-[#1E232E] text-slate-300 transition-colors flex items-center justify-center cursor-pointer shrink-0"
-                            title="Return to Reading Hub"
+                            title="Return to My Reports"
                         >
                             <ArrowLeft className="w-4 h-4" />
                         </button>
@@ -1552,51 +2313,67 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
                         <div className="flex items-center gap-1.5 text-xs text-slate-400 font-medium">
                             <span>Overview</span>
                             <span>&gt;</span>
-                            <span className="text-slate-300">Reading</span>
+                            <span className="text-slate-300">{bundleId ? 'Timed Bundle' : skillLabels[effectiveSkill]}</span>
+                            {isPartPractice && (
+                                <>
+                                    <span>&gt;</span>
+                                    <span className="text-amber-300">Part Practice</span>
+                                </>
+                            )}
                             <span>&gt;</span>
                             <span className="text-rose-400 font-semibold">Results Analysis</span>
                         </div>
-                        <h1 className="text-base sm:text-lg font-bold text-white leading-tight mt-0.5 truncate">
-                            {title}
-                        </h1>
+                        <div className="flex items-center gap-2.5 mt-0.5 flex-wrap">
+                            <h1 className="text-base sm:text-lg font-bold text-white leading-tight truncate">
+                                {title}
+                            </h1>
+                            {headerBand > 0 && (
+                                <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                                    Band {headerBand.toFixed(1)}
+                                </span>
+                            )}
+                            {isTeacherVerified && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">
+                                    <Award className="w-3 h-3" />
+                                    Teacher Verified
+                                </span>
+                            )}
+                        </div>
                     </div>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0 flex-wrap">
-                    {/* Universal Student Dispute Action & Modal */}
                     <StudentDisputeButtonAndModal
                         testTitle={title}
-                        module={(effectiveSkill as any) || 'reading'}
+                        module={effectiveSkill}
                         originalBand={headerBand || 6.5}
-                        rawAnswers={parsedUserAnswers || data.objective?.answers}
+                        rawAnswers={parsedUserAnswers}
                         bookNumber={parsedBook}
                         testNumber={parsedTest}
+                        initialStatus={isTeacherVerified ? 'verified' : 'none'}
+                        teacherBand={teacherOverrideBand ?? undefined}
                         scoreViewMode={scoreViewMode}
-                        onScoreViewModeChange={setScoreViewMode}
+                        onScoreViewModeChange={isTeacherVerified && teacherOverrideBand != null ? setScoreViewMode : undefined}
                     />
 
-                    {/* Retake Test Button */}
-                    <button
-                        onClick={() => {
-                            if (onRetake) onRetake();
-                            else toast.info('Starting test retake session...');
-                        }}
-                        className="hidden sm:flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#222732] bg-[#0D0F12] hover:bg-[#1E232E] text-slate-300 transition-colors cursor-pointer"
-                    >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Retake Test
-                    </button>
+                    {onRetake && (
+                        <button
+                            onClick={onRetake}
+                            className="hidden sm:flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#222732] bg-[#0D0F12] hover:bg-[#1E232E] text-slate-300 transition-colors cursor-pointer"
+                        >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Retake Test
+                        </button>
+                    )}
 
-                    {/* Quick Guide Button */}
                     <button
-                        onClick={() => toast.info('Quick Guide: Review each question using the independent dual-pane split view. Click "Review this →" to jump directly to passage evidence.')}
+                        onClick={() => toast.info('Inspect real recorded answers, criteria scores, transcripts, and instructor feedback.')}
                         className="flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-white px-2.5 py-1.5 rounded-md hover:bg-[#1E232E] transition-colors cursor-pointer"
                     >
                         <HelpCircle className="w-3.5 h-3.5" />
                         Quick Guide
                     </button>
 
-                    {/* Brand Pill */}
                     <div className="bg-rose-600 text-white font-extrabold text-xs px-2.5 py-1 rounded-md tracking-wider shadow-sm select-none">
                         IELTS Dynasty
                     </div>
@@ -1613,40 +2390,75 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
                 </div>
             </header>
 
-            {/* ── UNIFIED SCROLLING ENGINE CANVAS (NO TAB TOGGLES) ── */}
+            {/* ── UNIFIED SCROLLING ENGINE CANVAS ── */}
             <div className="p-6 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-                {effectiveSkill === 'reading' ? (
+                {isTeacherVerified && !bundleId && (
+                    <TeacherVerifiedBanner
+                        aiBand={rawAiBand}
+                        teacherOverrideBand={teacherOverrideBand}
+                        teacherFeedback={teacherFeedback}
+                        reviewedByEmail={reviewedByEmail}
+                        reviewedAt={reviewedAt}
+                    />
+                )}
+
+                {loadingRow && !activeRow && !bundleId ? (
+                    <div className="space-y-4 animate-pulse">
+                        <div className="h-32 rounded-xl bg-[#15181E] border border-[#222732]" />
+                        <div className="h-64 rounded-xl bg-[#15181E] border border-[#222732]" />
+                    </div>
+                ) : bundleId && bundleAnalysisData?.bundle ? (
+                    <BundleView data={bundleAnalysisData.bundle} />
+                ) : isPartPractice && (effectiveSkill === 'reading' || effectiveSkill === 'listening') ? (
+                    <PartPracticeObjectiveView
+                        row={activeRow}
+                        skill={effectiveSkill}
+                        band={headerBand}
+                        timeSpentSeconds={resolvedTimeSpentSeconds}
+                    />
+                ) : effectiveSkill === 'reading' ? (
                     <ReadingAnalysisSplitCanvas
                         bookNumber={parsedBook}
                         testNumber={parsedTest}
-                        attemptId={attemptId}
+                        attemptId={cleanId || attemptId}
                         rawAnswers={parsedUserAnswers}
                         testTitle={title}
-                        timeSpentSeconds={timeSpent}
-                        bandScoreProp={bandScoreProp}
-                        scoreProp={scoreProp}
+                        timeSpentSeconds={resolvedTimeSpentSeconds}
+                        bandScoreProp={headerBand}
+                        scoreProp={resolvedScoreProp}
                         scopedPassage={scopedPassage}
                     />
+                ) : effectiveSkill === 'listening' ? (
+                    <RealListeningAnalysisView
+                        attemptRow={activeRow}
+                        bookNumber={parsedBook}
+                        testNumber={parsedTest}
+                        band={headerBand}
+                        timeSpentSeconds={resolvedTimeSpentSeconds}
+                    />
+                ) : effectiveSkill === 'writing' ? (
+                    <RealWritingAnalysisView
+                        row={activeRow}
+                        isPartPractice={isPartPractice}
+                        band={headerBand}
+                        timeSpentSeconds={resolvedTimeSpentSeconds}
+                    />
+                ) : effectiveSkill === 'speaking' ? (
+                    <RealSpeakingAnalysisView
+                        row={activeRow}
+                        isPartPractice={isPartPractice}
+                        band={headerBand}
+                        timeSpentSeconds={resolvedTimeSpentSeconds}
+                    />
                 ) : (
-                    <>
-                        {data.kind === 'objective' && data.objective && (
-                            <ObjectiveView
-                                data={data.objective}
-                                passages={examPassages}
-                                bookNumber={parsedBook}
-                                testNumber={parsedTest}
-                            />
-                        )}
-                        {data.kind === 'writing' && data.writing && <WritingView data={data.writing} />}
-                        {data.kind === 'speaking' && data.speaking && <SpeakingView data={data.speaking} />}
-                        {data.kind === 'bundle' && data.bundle && <BundleView data={data.bundle} />}
-                    </>
+                    <Card title="Report Details" subtitle="Attempt summary">
+                        <p className="text-sm text-neutral-400">No detail view available for this record.</p>
+                    </Card>
                 )}
             </div>
         </div>
     );
 
-    // Scenario B: History Matrix Pop-Up Modal (React Portal with blurred backdrop)
     if (isModal) {
         if (typeof document === 'undefined') return null;
         return createPortal(
@@ -1660,7 +2472,6 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
         );
     }
 
-    // Scenario A: Direct Exam Submission Mode (Full-Page Embedded Standard Block Component)
     return (
         <div className="w-full space-y-6 bg-[#0D0F12] p-4 sm:p-6 overflow-y-auto custom-scrollbar flex flex-col min-h-screen">
             <div className="w-full max-w-7xl mx-auto flex flex-col">
@@ -1672,4 +2483,3 @@ const IELTSAnalysisView: React.FC<IELTSAnalysisViewProps> = ({
 
 export { IELTSAnalysisView };
 export default IELTSAnalysisView;
-

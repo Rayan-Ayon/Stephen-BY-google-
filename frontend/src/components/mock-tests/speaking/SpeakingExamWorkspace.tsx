@@ -10,7 +10,7 @@ import CueCardTaskCard from '@/components/enterprise/speaking/CueCardTaskCard';
 import SpeakingAnalysisView from '@/components/enterprise/speaking/SpeakingAnalysisView';
 import { supabase } from '@/lib/supabaseClient';
 import { API_BASE_URL } from '@/src/config/api';
-import { getActiveWorkspaceTag, getWorkspaceScopedStorageKey } from '@/workspaceContext';
+import { getActiveWorkspaceTag, getWorkspaceHeaders, getWorkspaceScopedStorageKey } from '@/workspaceContext';
 import { addAttempt } from '@/components/enterprise/ielts/ieltsShared';
 import { recordPartPracticeAttempt } from '@/services/part-practice/partPracticeHistoryService';
 
@@ -616,9 +616,14 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
         setEvaluationResult(null);
 
         try {
+            const wsTag = getActiveWorkspaceTag();
             const formData = new FormData();
             formData.append('file', audioBlob, `speaking-part${currentPart}-q${questionIndex}.webm`);
             formData.append('question_prompt', currentPromptText);
+            formData.append('workspace_scope', wsTag.workspace_scope);
+            if (wsTag.org_id) {
+                formData.append('org_id', wsTag.org_id);
+            }
 
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
@@ -626,6 +631,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
             const response = await fetch(`${API_BASE_URL}/api/ielts/evaluate-speaking`, {
                 method: 'POST',
                 headers: {
+                    ...getWorkspaceHeaders(),
                     ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
                 body: formData,
@@ -818,6 +824,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
         ];
 
         let evalData: SpeakingEvaluation | null = evaluationResult;
+        const wsTag = getActiveWorkspaceTag();
         try {
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
@@ -826,12 +833,15 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    ...getWorkspaceHeaders(),
                     ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
                 body: JSON.stringify({
-                    attempt_id: attemptId,
+                    ...(isPartPractice ? {} : { attempt_id: attemptId }),
                     book_number: Number(activeBook),
                     test_number: Number(activeTest),
+                    workspace_scope: wsTag.workspace_scope,
+                    ...(wsTag.org_id ? { org_id: wsTag.org_id } : {}),
                     questions: questionPayloadList,
                 }),
             });
@@ -1037,6 +1047,7 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
         }
 
         // 6. Resilient LocalStorage Registry: workspace-scoped speaking_attempts_history (prepend new attempt)
+        setPersistedAttemptRecord(attemptRecord);
         try {
             const { data: { session: spSession } } = await supabase.auth.getSession();
             const spHistKey = getWorkspaceScopedStorageKey(
@@ -1051,10 +1062,10 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
             console.warn('[LocalStorage] speaking_attempts_history note:', e);
         }
 
-        // 7. Global IELTS telemetry update via addAttempt
+        // 7. Update local IELTS cache only (backend already persisted canonical record to speaking_submissions)
         try {
             addAttempt({
-                id: attemptId,
+                id: `speaking-${attemptId}`,
                 skill: 'speaking',
                 module: 'speaking',
                 band: computedBand,
@@ -1065,44 +1076,16 @@ export const SpeakingExamWorkspace: React.FC<SpeakingExamWorkspaceProps> = ({
                 title: attemptRecord.exam_name,
                 date: attemptRecord.date,
                 timeSpent: Math.max(1, Math.round(elapsedSeconds / 60)),
+                timeSpentSeconds: elapsedSeconds || undefined,
                 answers_payload: {
                     ...attemptRecord,
                     parts_data: partsData,
                     evaluation: evalData,
                 } as any,
                 raw_answers: partsData as any,
-            });
+            }, { skipRemoteSync: true });
         } catch (e) {
             console.warn('[IELTS Shared] addAttempt note:', e);
-        }
-
-        // 8. Supabase table exam_attempts write (module: 'speaking')
-        try {
-            const { data: { session } } = await supabase.auth.getSession();
-            const wsTag = getActiveWorkspaceTag();
-            await (supabase as any).from('exam_attempts').insert([{
-                user_id: session?.user?.id ?? null,
-                test_id: currentExamId,
-                module: 'speaking',
-                title: attemptRecord.exam_name,
-                band_score: computedBand,
-                correct_count: 0,
-                total_questions: 9,
-                time_spent_seconds: elapsedSeconds || 765,
-                answers_payload: {
-                    ...attemptRecord,
-                    parts_data: partsData,
-                    evaluation: evalData,
-                },
-                book_number: Number(activeBook),
-                test_number: Number(activeTest),
-                category: category || 'academic',
-                status: 'COMPLETED',
-                org_id: wsTag.org_id,
-                workspace_scope: wsTag.workspace_scope,
-            }]);
-        } catch (err) {
-            console.warn('[Supabase] exam_attempts write note:', err);
         } finally {
             setIsEvaluating(false);
             onTestComplete?.({

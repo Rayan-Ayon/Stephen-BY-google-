@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { COHORT_LEVELS } from './cohortMockStore';
 import { CohortMember } from './cohortTypes';
+import type { CohortLeaderboardsResponse } from '../../services/cohortService';
 import { CohortAvatar } from './CohortPrimitives';
 import {
   GlassSegmentedControl,
@@ -14,6 +15,14 @@ interface CohortLeaderboardViewProps {
   members: CohortMember[];
   myInitials: string;
   myDisplayName: string;
+  myStats?: {
+    points_all_time: number;
+    points_30d: number;
+    points_7d: number;
+    level: number;
+    level_title: string;
+  };
+  onScopeChange?: (scope: 'batch' | 'institute') => Promise<CohortLeaderboardsResponse | null>;
 }
 
 type LeaderboardScope = 'batch' | 'institute';
@@ -22,38 +31,62 @@ export const CohortLeaderboardView: React.FC<CohortLeaderboardViewProps> = ({
   members,
   myInitials,
   myDisplayName,
+  myStats,
+  onScopeChange,
 }) => {
   const [scope, setScope] = useState<LeaderboardScope>('batch');
   const [showLevels, setShowLevels] = useState(true);
+  const [liveData, setLiveData] = useState<CohortLeaderboardsResponse | null>(null);
+
+  useEffect(() => {
+    if (!onScopeChange) return;
+    let cancelled = false;
+    onScopeChange(scope)
+      .then((res) => {
+        if (!cancelled && res) setLiveData(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, onScopeChange]);
 
   const studentList = useMemo(() => {
     const base = members.filter((m) => m.role === 'student');
     if (scope === 'batch') {
-      return base.filter((m) => m.batchScope === 'batch' || m.id === 'stu-me');
+      const me = base.find((m) => m.isMe);
+      if (me?.batch_id) {
+        const sameBatch = base.filter((m) => m.batch_id === me.batch_id);
+        if (sameBatch.length > 0) return sameBatch;
+      }
+      return base;
     }
     return base;
   }, [members, scope]);
 
   const rank7d = useMemo(
-    () => [...studentList].sort((a, b) => b.points7d - a.points7d),
-    [studentList]
+    () => liveData?.rankings_7d || [...studentList].sort((a, b) => b.points7d - a.points7d),
+    [liveData, studentList]
   );
   const rank30d = useMemo(
-    () => [...studentList].sort((a, b) => b.points30d - a.points30d),
-    [studentList]
+    () => liveData?.rankings_30d || [...studentList].sort((a, b) => b.points30d - a.points30d),
+    [liveData, studentList]
   );
   const rankAll = useMemo(
-    () => [...studentList].sort((a, b) => b.pointsAllTime - a.pointsAllTime),
-    [studentList]
+    () => liveData?.rankings_all_time || [...studentList].sort((a, b) => b.pointsAllTime - a.pointsAllTime),
+    [liveData, studentList]
   );
+
+  const isMeRow = (m: CohortMember) => Boolean(m.isMe || m.id === 'stu-me');
 
   const meMember = useMemo(
-    () => studentList.find((m) => m.id === 'stu-me') || studentList[0],
-    [studentList]
+    () => studentList.find((m) => isMeRow(m)) || members.find((m) => isMeRow(m)) || studentList[0],
+    [studentList, members]
   );
-  const myBatchRank = rankAll.findIndex((m) => m.id === 'stu-me') + 1;
+  const myBatchRankIdx = rankAll.findIndex((m) => isMeRow(m));
+  const myBatchRank = myBatchRankIdx >= 0 ? myBatchRankIdx + 1 : 1;
 
-  const myPoints = meMember?.pointsAllTime ?? 340;
+  const myPoints = liveData?.my_stats?.points_all_time ?? myStats?.points_all_time ?? meMember?.pointsAllTime ?? 0;
   const currentLevelDef =
     [...COHORT_LEVELS].reverse().find((l) => myPoints >= l.minPoints) || COHORT_LEVELS[0];
   const nextLevelDef = COHORT_LEVELS.find((l) => l.level === currentLevelDef.level + 1) || null;
@@ -76,7 +109,7 @@ export const CohortLeaderboardView: React.FC<CohortLeaderboardViewProps> = ({
     colIndex: number
   ) => {
     const topRows = rows.slice(0, 10);
-    const myRank = rows.findIndex((r) => r.id === 'stu-me');
+    const myRank = rows.findIndex((r) => isMeRow(r));
     const meOutOfTop10 = myRank >= 10 ? rows[myRank] : null;
 
     return (
@@ -89,7 +122,7 @@ export const CohortLeaderboardView: React.FC<CohortLeaderboardViewProps> = ({
         <div className="divide-y divide-white/[0.06] flex-1">
           {topRows.map((member, idx) => {
             const rankNum = idx + 1;
-            const isMe = member.id === 'stu-me';
+            const isMe = isMeRow(member);
             const rankTone =
               rankNum === 1
                 ? 'text-[#F59E0B]'

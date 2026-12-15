@@ -1279,30 +1279,37 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
                     }, 0);
             }
 
-            const timeSpent = Math.max(1, Math.round(elapsed / 60));
+            const timeSpentSeconds = Math.max(1, elapsed);
+            const timeSpent = Math.max(1, Math.round(timeSpentSeconds / 60));
             const currentExamId = `c${String(bookNumber).padStart(2, '0')}00000-0000-0000-0000-${String(testNumber).padStart(12, '0')}`;
-            const computedBand = rawToBand(correct);
-            const genAttemptId = `att-${Date.now()}`;
+            const computedBand = rawToBand(correct, category === 'general' ? 'general' : 'listening');
+            const generatedUuid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+                ? crypto.randomUUID()
+                : null;
+            const genAttemptId = generatedUuid || `att-${Date.now()}`;
             setLastAttemptId(genAttemptId);
 
+            const examTitle = `Cambridge ${bookNumber}${category === 'general' ? ' (GT)' : ''} Listening — Test ${testNumber}`;
             const attemptRecord = {
                 id: genAttemptId,
                 test_id: currentExamId,
                 module: 'listening',
-                category: 'academic',
-                title: `Cambridge ${bookNumber} Listening — Test ${testNumber}`,
+                category: category || 'academic',
+                source_type: sourceType || 'cambridge',
+                title: examTitle,
                 book_number: Number(bookNumber),
                 test_number: Number(testNumber),
-                raw_score: correct,
+                correct_count: correct,
                 total_questions: 40,
                 band_score: computedBand,
-                time_spent_seconds: elapsed,
+                time_spent_seconds: timeSpentSeconds,
                 answers_payload: answers,
-                created_at: new Date().toISOString()
+                status: 'completed',
+                created_at: new Date().toISOString(),
             };
 
-            // Attempt async insert to Supabase exam_attempts with authenticated user_id
-            supabase.auth.getSession().then(({ data: { session } }) => {
+            // Insert exactly ONE row into Supabase exam_attempts (without duplicating via addAttempt)
+            supabase.auth.getSession().then(async ({ data: { session } }) => {
                 const userPrefix = session?.user?.id ? `${session.user.id}_` : '';
                 try {
                     localStorage.setItem(getWorkspaceScopedStorageKey(`listening_attempt_${userPrefix}${genAttemptId}`), JSON.stringify(attemptRecord));
@@ -1310,18 +1317,45 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
                     localStorage.setItem(getWorkspaceScopedStorageKey(`latest_listening_attempt_${userPrefix}`), JSON.stringify(attemptRecord));
                 } catch {}
 
+                if (!session?.user?.id) return;
+
                 const wsTag = getActiveWorkspaceTag();
-                const rowToInsert = {
-                    ...attemptRecord,
+                const rowToInsert: Record<string, any> = {
+                    ...(generatedUuid ? { id: generatedUuid } : {}),
+                    user_id: session.user.id,
+                    user_email: candidateEmail ?? session.user.email ?? null,
+                    student_name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'Candidate Scholar',
+                    test_id: currentExamId,
+                    module: 'listening',
+                    category: category || 'academic',
+                    source_type: sourceType || 'cambridge',
+                    title: examTitle,
+                    book_number: Number(bookNumber),
+                    test_number: Number(testNumber),
+                    correct_count: correct,
+                    total_questions: 40,
+                    band_score: computedBand,
+                    time_spent_seconds: timeSpentSeconds,
+                    answers_payload: answers,
+                    status: 'completed',
                     org_id: wsTag.org_id,
                     workspace_scope: wsTag.workspace_scope,
-                    ...(session?.user?.id ? { user_id: session.user.id } : {}),
+                    created_at: attemptRecord.created_at,
                 };
-                (supabase as any)
-                    .from('exam_attempts')
-                    .insert([rowToInsert])
-                    .then(() => {})
-                    .catch((err: any) => console.warn('[ListeningExam] Insert note:', err));
+                try {
+                    const { data: inserted, error: insertErr } = await (supabase as any)
+                        .from('exam_attempts')
+                        .insert([rowToInsert])
+                        .select('id')
+                        .maybeSingle();
+                    if (insertErr) {
+                        console.warn('[ListeningExam] Insert note:', insertErr.message || insertErr);
+                    } else if (inserted?.id) {
+                        setLastAttemptId(inserted.id);
+                    }
+                } catch (err: any) {
+                    console.warn('[ListeningExam] Insert note:', err);
+                }
             });
 
             if (simulation) {
@@ -1329,18 +1363,23 @@ const IELTSListeningExam: React.FC<IELTSListeningExamProps> = ({
             } else {
                 setScore(correct);
                 addAttempt({
-                    id: Date.now(),
+                    id: genAttemptId,
                     skill: 'listening',
+                    module: 'listening',
                     band: computedBand,
                     score: correct,
                     timeSpent,
-                    title: `Cambridge ${bookNumber} Listening — Test ${testNumber}`,
+                    timeSpentSeconds,
+                    title: examTitle,
+                    test_id: currentExamId,
+                    category: category || 'academic',
+                    source_type: sourceType || 'cambridge',
                     book_number: Number(bookNumber),
                     test_number: Number(testNumber),
-                    answers_payload: answers,
-                    raw_answers: answers,
+                    answers_payload: answers as any,
+                    raw_answers: answers as any,
                     date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-                } as any);
+                }, { skipRemoteSync: true });
             }
             setTestState('completed');
         }, 900);

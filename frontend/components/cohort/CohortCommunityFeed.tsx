@@ -10,6 +10,7 @@ import {
   Mic,
   Pin,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -33,6 +34,8 @@ interface CohortCommunityFeedProps {
   posts: CohortPost[];
   myInitials: string;
   myDisplayName: string;
+  myEmail?: string;
+  canModerate?: boolean;
   searchQuery: string;
   onCreatePost: (input: {
     title: string;
@@ -43,6 +46,8 @@ interface CohortCommunityFeedProps {
   onToggleLike: (postId: string) => void;
   onVotePoll: (postId: string, optionId: string) => void;
   onAddComment: (postId: string, body: string) => void;
+  onDeletePost?: (postId: string) => void;
+  onTogglePinPost?: (postId: string) => void;
 }
 
 const FILTER_CATEGORIES: CohortFilterCategory[] = [
@@ -80,11 +85,15 @@ function matchesCategory(postCategory: CohortPostCategory, filter: CohortFilterC
 export const CohortCommunityFeed: React.FC<CohortCommunityFeedProps> = ({
   posts,
   myInitials,
+  myEmail,
+  canModerate = false,
   searchQuery,
   onCreatePost,
   onToggleLike,
   onVotePoll,
   onAddComment,
+  onDeletePost,
+  onTogglePinPost,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<CohortFilterCategory>('All');
   const [sortMode, setSortMode] = useState<CohortSortMode>('default');
@@ -720,14 +729,48 @@ export const CohortCommunityFeed: React.FC<CohortCommunityFeedProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setActivePostId(null)}
-                className="text-[#71717A] hover:text-[#F4F4F5]"
-                aria-label="Close post"
-              >
-                <X className="w-4 h-4" strokeWidth={1.75} />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {canModerate && onTogglePinPost && (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePinPost(activePost.id)}
+                    title={activePost.isPinned ? 'Unpin post' : 'Pin post'}
+                    className={`p-1.5 rounded-lg transition-colors ${
+                      activePost.isPinned
+                        ? 'text-[#F59E0B] bg-amber-500/15'
+                        : 'text-[#71717A] hover:text-[#F4F4F5] hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <Pin className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </button>
+                )}
+                {onDeletePost &&
+                  (canModerate ||
+                    (myEmail &&
+                      activePost.authorEmail &&
+                      activePost.authorEmail.toLowerCase() === myEmail.toLowerCase())) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = activePost.id;
+                        setActivePostId(null);
+                        onDeletePost(targetId);
+                      }}
+                      title="Delete post"
+                      className="p-1.5 rounded-lg text-[#71717A] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setActivePostId(null)}
+                  className="text-[#71717A] hover:text-[#F4F4F5] p-1"
+                  aria-label="Close post"
+                >
+                  <X className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-5">

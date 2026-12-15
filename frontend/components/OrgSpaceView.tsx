@@ -17,6 +17,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Megaphone,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -50,9 +51,15 @@ import {
   startSuperAdminInspectSession,
   updateSuperAdminInspectSession,
 } from '../utils/superAdminInspect';
+import {
+  AppLink,
+  ORG_SPACE_TABS,
+  usePathSubTab,
+} from '../utils/appRoutes';
 import { supabase } from '../supabaseClient';
 import { BatchRosterView } from './enterprise/org/BatchRosterView';
 import { UnifiedEvaluationStudio } from './enterprise/org/UnifiedEvaluationStudio';
+import { OrgCommunityManagerView } from './enterprise/org/OrgCommunityManagerView';
 import { InstituteKnowledgeBase } from './enterprise/curriculum/InstituteKnowledgeBase';
 import { TeamPartnersView } from './enterprise/org/TeamPartnersView';
 import { RootTelemetryView } from './enterprise/org/RootTelemetryView';
@@ -68,12 +75,14 @@ export type OrgSubView =
   | 'overview_main'
   | 'batch_roster'
   | 'evaluation_studio'
+  | 'community_manager'
   | 'team_partners'
   | 'vector_repos'
   | 'root_telemetry'
   // legacy aliases supported safely
   | 'overview'
-  | 'evaluations';
+  | 'evaluations'
+  | 'community';
 
 interface OrgSpaceViewProps {
   onExit: () => void;
@@ -84,16 +93,40 @@ type ValidOrgTab =
   | 'overview_main'
   | 'batch_roster'
   | 'evaluation_studio'
+  | 'community_manager'
   | 'team_partners'
   | 'vector_repos'
   | 'root_telemetry';
 
+type OrgSpaceSlug = (typeof ORG_SPACE_TABS)[number];
+
+const SLUG_TO_SUBVIEW: Record<OrgSpaceSlug, ValidOrgTab> = {
+  overview: 'overview_main',
+  roster: 'batch_roster',
+  evaluations: 'evaluation_studio',
+  community: 'community_manager',
+  team: 'team_partners',
+  knowledge: 'vector_repos',
+  telemetry: 'root_telemetry',
+};
+
+const SUBVIEW_TO_SLUG: Record<ValidOrgTab, OrgSpaceSlug> = {
+  overview_main: 'overview',
+  batch_roster: 'roster',
+  evaluation_studio: 'evaluations',
+  community_manager: 'community',
+  team_partners: 'team',
+  vector_repos: 'knowledge',
+  root_telemetry: 'telemetry',
+};
+
 const normalizeSubView = (raw?: string): ValidOrgTab => {
-  if (raw === 'batch_roster') return 'batch_roster';
+  if (raw === 'batch_roster' || raw === 'roster') return 'batch_roster';
   if (raw === 'evaluation_studio' || raw === 'evaluations') return 'evaluation_studio';
-  if (raw === 'team_partners') return 'team_partners';
-  if (raw === 'vector_repos') return 'vector_repos';
-  if (raw === 'root_telemetry') return 'root_telemetry';
+  if (raw === 'community_manager' || raw === 'community') return 'community_manager';
+  if (raw === 'team_partners' || raw === 'team') return 'team_partners';
+  if (raw === 'vector_repos' || raw === 'knowledge') return 'vector_repos';
+  if (raw === 'root_telemetry' || raw === 'telemetry') return 'root_telemetry';
   return 'overview_main';
 };
 
@@ -103,9 +136,17 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
   onExit,
   initialSubView,
 }) => {
-  const [currentSubView, setCurrentSubView] = useState<ValidOrgTab>(() =>
-    normalizeSubView(initialSubView)
+  const defaultSlug = SUBVIEW_TO_SLUG[normalizeSubView(initialSubView)];
+  const [activeSlug, setActiveSlug, getTabHref] = usePathSubTab<OrgSpaceSlug>(
+    '/org-space',
+    ORG_SPACE_TABS,
+    defaultSlug,
+    { preserveSearch: true, aliases: ['/orgspace'] }
   );
+  const currentSubView = SLUG_TO_SUBVIEW[activeSlug] || 'overview_main';
+  const setCurrentSubView = (tab: ValidOrgTab, replace: boolean = false) => {
+    setActiveSlug(SUBVIEW_TO_SLUG[tab] || 'overview', replace);
+  };
   const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(null);
 
   const [gateState, setGateState] = useState<
@@ -152,7 +193,9 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
       } else {
         clearSuperAdminInspectSession();
         setIsExplicitInspectEntry(false);
-        setCurrentSubView((prev) => (prev === 'root_telemetry' ? 'overview_main' : prev));
+        if (currentSubView === 'root_telemetry') {
+          setCurrentSubView('overview_main', true);
+        }
       }
 
       setGateState('ready');
@@ -232,7 +275,12 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
   const handleInspectOrgSwitch = async (nextOrgId: string) => {
     const targetOrg = inspectOrgsList.find((o) => o.id === nextOrgId);
     startSuperAdminInspectSession(nextOrgId, targetOrg?.name, inspectReadOnly);
-    window.history.replaceState({}, '', buildSuperAdminInspectUrl(nextOrgId));
+    const currentPath =
+      typeof window !== 'undefined' && window.location.pathname.startsWith('/org-space')
+        ? window.location.pathname
+        : '/org-space/overview';
+    const nextUrl = `${currentPath}?inspect_org=${encodeURIComponent(nextOrgId)}&from=superadmin`;
+    window.history.replaceState({}, '', nextUrl);
     startOrgInspection(nextOrgId, inspectReadOnly ? 'read_only' : 'admin_override').catch(() => {});
     setQuickActionsOpen(false);
     await loadOverview(true);
@@ -576,31 +624,43 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
 
   const navItems: Array<{
     id: ValidOrgTab;
+    slug: OrgSpaceSlug;
     label: string;
     icon: React.ReactNode;
   }> = [
     {
       id: 'overview_main',
+      slug: 'overview',
       label: 'Cohort Overview',
       icon: <LayoutDashboard className="w-3.5 h-3.5" strokeWidth={1.75} />,
     },
     {
       id: 'batch_roster',
+      slug: 'roster',
       label: 'Batch Roster & Invites',
       icon: <Users className="w-3.5 h-3.5" strokeWidth={1.75} />,
     },
     {
       id: 'evaluation_studio',
+      slug: 'evaluations',
       label: 'Evaluation Studio',
       icon: <FileCheck2 className="w-3.5 h-3.5" strokeWidth={1.75} />,
     },
     {
+      id: 'community_manager',
+      slug: 'community',
+      label: 'Community Manager',
+      icon: <Megaphone className="w-3.5 h-3.5" strokeWidth={1.75} />,
+    },
+    {
       id: 'team_partners',
+      slug: 'team',
       label: 'Team & Partners',
       icon: <UserCog className="w-3.5 h-3.5" strokeWidth={1.75} />,
     },
     {
       id: 'vector_repos',
+      slug: 'knowledge',
       label: 'Knowledge Base',
       icon: <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
     },
@@ -669,12 +729,11 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
             {navItems.map((item) => {
               const active = currentSubView === item.id;
               return (
-                <button
+                <AppLink
                   key={item.id}
-                  type="button"
+                  href={getTabHref(item.slug)}
                   onClick={() => {
                     if (item.id === 'overview_main') loadOverview();
-                    setCurrentSubView(item.id);
                   }}
                   className={`relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[14px] text-xs font-semibold transition-colors cursor-pointer ${
                     active
@@ -693,7 +752,7 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
                     {item.icon}
                   </SquircleIcon>
                   <span className="relative z-10 truncate">{item.label}</span>
-                </button>
+                </AppLink>
               );
             })}
           </nav>
@@ -704,9 +763,8 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
               <p className="px-2 text-[10px] font-bold uppercase tracking-widest text-[#F59E0B]/90">
                 SUPER ADMIN
               </p>
-              <button
-                type="button"
-                onClick={() => setCurrentSubView('root_telemetry')}
+              <AppLink
+                href={getTabHref('telemetry')}
                 className={`relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[14px] text-xs font-semibold transition-colors cursor-pointer ${
                   currentSubView === 'root_telemetry'
                     ? 'text-amber-100'
@@ -724,7 +782,7 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </SquircleIcon>
                 <span className="relative z-10">Root Telemetry</span>
-              </button>
+              </AppLink>
             </div>
           )}
 
@@ -1260,6 +1318,17 @@ export const OrgSpaceView: React.FC<OrgSpaceViewProps> = ({
                 <UnifiedEvaluationStudio
                   key={overview.organization.id}
                   initialSubmissionId={selectedSubmissionId}
+                />
+              </LiquidTabPanel>
+            )}
+
+            {currentSubView === 'community_manager' && (
+              <LiquidTabPanel tabKey="community_manager">
+                <OrgCommunityManagerView
+                  key={overview.organization.id}
+                  orgId={overview.organization.id}
+                  orgName={overview.organization.name}
+                  readOnly={isSuperAdminInspecting && inspectReadOnly}
                 />
               </LiquidTabPanel>
             )}

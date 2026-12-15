@@ -173,7 +173,7 @@ export const CohortMembersView: React.FC<CohortMembersViewProps> = ({
                   </div>
                 </div>
 
-                {member.id !== 'stu-me' && (
+                {!member.isMe && member.id !== 'stu-me' && (
                   <motion.button
                     type="button"
                     whileTap={{ scale: 0.9 }}

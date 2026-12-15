@@ -25,6 +25,7 @@ interface CohortCalendarViewProps {
   searchQuery: string;
   onToggleRsvp: (eventId: string) => void;
   onToggleReminder: (eventId: string) => void;
+  onToggleEventPrepTask?: (eventId: string, prepId: string) => void;
 }
 
 const CATEGORY_DOT_CLASS: Record<CalendarEventCategory, string> = {
@@ -41,11 +42,13 @@ export const CohortCalendarView: React.FC<CohortCalendarViewProps> = ({
   searchQuery,
   onToggleRsvp,
   onToggleReminder,
+  onToggleEventPrepTask,
 }) => {
   const [viewMode, setViewMode] = useState<'month' | 'list'>('month');
-  const [year, setYear] = useState(2026);
-  const [month, setMonth] = useState(11); // December 2026
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [month, setMonth] = useState(() => new Date().getMonth());
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
   const q = searchQuery.trim().toLowerCase();
   const filteredEvents = useMemo(() => {
@@ -158,7 +161,7 @@ export const CohortCalendarView: React.FC<CohortCalendarViewProps> = ({
                 ? `${year}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`
                 : '';
               const dayEvents = inMonth ? eventsByDate.get(dateIso) || [] : [];
-              const isToday = dateIso === '2026-12-13';
+              const isToday = dateIso === todayIso;
 
               return (
                 <div
@@ -300,11 +303,37 @@ export const CohortCalendarView: React.FC<CohortCalendarViewProps> = ({
 
               <p className="text-sm text-[#A1A1AA] leading-relaxed">{selectedEvent.description}</p>
 
-              <div className="rounded-[14px] cohort-glass-well p-3.5">
+              <div className="rounded-[14px] cohort-glass-well p-3.5 space-y-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
                   Before Event Prep
                 </p>
-                <p className="text-xs text-[#F4F4F5] mt-1">{selectedEvent.prepTask}</p>
+                {selectedEvent.prep_checklist && selectedEvent.prep_checklist.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {selectedEvent.prep_checklist.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onToggleEventPrepTask?.(selectedEvent.id, item.id)}
+                        className="w-full flex items-center gap-2.5 text-left text-xs text-[#F4F4F5] hover:opacity-90"
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 ${
+                            item.completed
+                              ? 'bg-[#F59E0B] border-[#F59E0B] text-[#0B0C0F]'
+                              : 'border-white/[0.22]'
+                          }`}
+                        >
+                          {item.completed && <Check className="w-2.5 h-2.5" strokeWidth={2.5} />}
+                        </span>
+                        <span className={item.completed ? 'line-through text-[#71717A]' : ''}>
+                          {item.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#F4F4F5] mt-1">{selectedEvent.prepTask}</p>
+                )}
               </div>
             </div>
 

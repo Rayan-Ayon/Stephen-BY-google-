@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Calendar, Check, Lock, MapPin, Search, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { DISCOVER_COMMUNITIES } from './cohortMockStore';
+import { getDiscoverCommunities } from '../../services/cohortService';
 import { DiscoverCategory, DiscoverCommunity } from './cohortTypes';
 import { CohortCoverGraphic } from './CohortPrimitives';
 import {
@@ -28,6 +28,8 @@ const DISCOVER_CATEGORIES: DiscoverCategory[] = [
 
 export const CohortDiscoverView: React.FC<CohortDiscoverViewProps> = ({ globalSearchQuery }) => {
   const { requestJoinWorkspace } = useWorkspace();
+  const [communities, setCommunities] = useState<DiscoverCommunity[]>([]);
+  const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<DiscoverCategory>('All');
   const [localSearch, setLocalSearch] = useState('');
   const [previewCommunity, setPreviewCommunity] = useState<DiscoverCommunity | null>(null);
@@ -36,10 +38,30 @@ export const CohortDiscoverView: React.FC<CohortDiscoverViewProps> = ({ globalSe
   const [joinNote, setJoinNote] = useState('');
   const [submittingJoin, setSubmittingJoin] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    getDiscoverCommunities()
+      .then((res) => {
+        if (!cancelled) {
+          setCommunities(res.communities || []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCommunities([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const q = (localSearch || globalSearchQuery).trim().toLowerCase();
 
   const filtered = useMemo(() => {
-    return DISCOVER_COMMUNITIES.filter((c) => {
+    return communities.filter((c) => {
       if (selectedCategory !== 'All' && c.category !== selectedCategory) return false;
       if (!q) return true;
       return (
@@ -49,7 +71,7 @@ export const CohortDiscoverView: React.FC<CohortDiscoverViewProps> = ({ globalSe
         c.category.toLowerCase().includes(q)
       );
     });
-  }, [selectedCategory, q]);
+  }, [communities, selectedCategory, q]);
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,7 +144,13 @@ export const CohortDiscoverView: React.FC<CohortDiscoverViewProps> = ({ globalSe
       </div>
 
       {/* 3-Column Community Grid */}
-      {filtered.length === 0 ? (
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="rounded-[22px] cohort-glass-well h-64 animate-pulse" />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
         <GlassSurface className="rounded-[22px] p-10 text-center">
           <p className="text-sm font-medium text-[#F4F4F5]">No communities match your filter</p>
         </GlassSurface>
@@ -164,12 +192,16 @@ export const CohortDiscoverView: React.FC<CohortDiscoverViewProps> = ({ globalSe
                   <span className="text-[#71717A] tabular-nums">{item.memberCount} Members</span>
                   <span
                     className={`px-2 py-0.5 rounded-[8px] font-medium ${
-                      item.accessType === 'Verified Institute'
-                        ? 'bg-[rgba(245,158,11,0.12)] text-[#F59E0B]'
-                        : 'bg-white/[0.06] text-[#A1A1AA]'
+                      item.alreadyJoined
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : item.pendingRequest
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : item.accessType === 'Verified Institute'
+                            ? 'bg-[rgba(245,158,11,0.12)] text-[#F59E0B]'
+                            : 'bg-white/[0.06] text-[#A1A1AA]'
                     }`}
                   >
-                    {item.accessType}
+                    {item.alreadyJoined ? 'Joined' : item.pendingRequest ? 'Pending Approval' : item.accessType}
                   </span>
                 </div>
               </div>

@@ -71,6 +71,13 @@ import {
     deleteSpace,
     type Space,
 } from '../utils/mockDb';
+import {
+    NAVIGATE_EVENT,
+    getRouteForTab,
+    getTabForPath,
+    navigateTo,
+    normalizePathname,
+} from '../utils/appRoutes';
 
 export interface HistoryItem {
     id: number;
@@ -129,7 +136,13 @@ const isInstitutionalSpace = (code: string): boolean => {
 const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, onExit, userEmail, userId, spaceCode, onLogout }) => {
     const { activeWorkspace, activeWorkspaceKey, isSwitchingWorkspace } = useWorkspace();
     const isEnterprise = activeWorkspace.type === 'enterprise';
-    const [currentView, setCurrentView] = useState(() => initialView === 'add_content' ? 'sandbox' : initialView);
+    const [currentView, setCurrentView] = useState(() => {
+        if (typeof window !== 'undefined') {
+            const pathTab = getTabForPath(window.location.pathname);
+            if (pathTab) return pathTab;
+        }
+        return initialView === 'add_content' ? 'sandbox' : initialView;
+    });
     const [selectedCourse, setSelectedCourse] = useState<HistoryItem | null>(null);
     const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
     const [sidebarMode, setSidebarMode] = useState<'hover' | 'manual'>('hover');
@@ -282,13 +295,41 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
     }, []);
 
     useEffect(() => {
-        if (initialView && initialView !== 'add_content') {
+        const syncViewFromUrl = () => {
+            const pathTab = getTabForPath(window.location.pathname);
+            if (pathTab) {
+                setCurrentView(pathTab);
+                setSelectedCourse(null);
+            }
+        };
+        window.addEventListener('popstate', syncViewFromUrl);
+        window.addEventListener(NAVIGATE_EVENT, syncViewFromUrl);
+        return () => {
+            window.removeEventListener('popstate', syncViewFromUrl);
+            window.removeEventListener(NAVIGATE_EVENT, syncViewFromUrl);
+        };
+    }, []);
+
+    useEffect(() => {
+        const pathTab = typeof window !== 'undefined' ? getTabForPath(window.location.pathname) : null;
+        if (pathTab) {
+            setCurrentView(pathTab);
+        } else if (initialView && initialView !== 'add_content') {
             setCurrentView(initialView);
         }
     }, [initialView]);
 
     const handleNavigate = (view: string, data?: any) => {
+        if (isExamActive && view !== 'landing') {
+            handleLockedNav();
+            return;
+        }
         if (view === 'landing') {
+            if (isExamActive) {
+                handleLockedNav();
+                return;
+            }
+            navigateTo('/');
             onExit();
             return;
         }
@@ -313,6 +354,15 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             }
             setCurrentView(view);
             setSelectedCourse(null);
+            if (typeof window !== 'undefined') {
+                const currentPathname = normalizePathname(window.location.pathname);
+                if (!(view === 'community' && currentPathname.startsWith('/cohort'))) {
+                    const targetRoute = getRouteForTab(view);
+                    if (targetRoute && !targetRoute.startsWith('#')) {
+                        navigateTo(targetRoute, { replace: currentPathname === '/' });
+                    }
+                }
+            }
         }
     };
 
@@ -364,6 +414,7 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             setSpaces(prev => [...prev, newSpace]);
             setIsCreatingSpace(false);
             setCurrentView(`space_${newId}`);
+            navigateTo(getRouteForTab(`space_${newId}`));
         }, 1500);
     };
 
@@ -378,6 +429,7 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             setSpaces(prev => prev.filter(s => s.id !== deleteSpaceId));
             if (currentView === `space_${deleteSpaceId}`) {
                 setCurrentView('add_content');
+                navigateTo(getRouteForTab('add_content'));
             }
             setDeleteSpaceId(null);
         }
@@ -438,7 +490,7 @@ const Dashboard: React.FC<DashboardProps> = ({ toggleTheme, theme, initialView, 
             case 'full_cambridge_mock':
             case 'full_mock_test':
             case 'mock_tests':
-                return <FullMockTestHub userEmail={userEmail} onNavigate={(viewKey) => setCurrentView(viewKey)} />;
+                return <FullMockTestHub userEmail={userEmail} onNavigate={handleNavigate} />;
             case 'part_practice': return <PartPracticeHub userEmail={userEmail} />;
             case 'speak_ui_restore': return <SpeakUIRestore userEmail={userEmail} />;
             case 'ielts_evaluation': return <IELTSEvaluationHub userEmail={userEmail} onExamStateChange={setIsExamActive} exitPulse={exitPulse} onLockedNavigationAttempt={handleLockedNav} onNavigate={handleNavigate} />;

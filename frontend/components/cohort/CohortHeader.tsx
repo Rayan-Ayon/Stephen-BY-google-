@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { CohortTabId } from './cohortTypes';
+import { AppLink } from '../../utils/appRoutes';
 import {
   INDIVIDUAL_WORKSPACE,
   useWorkspace,
@@ -27,6 +28,7 @@ import { GlassSquircle, LIQUID_SPRING } from './CohortGlassPrimitives';
 interface CohortHeaderProps {
   activeTab: CohortTabId;
   onSelectTab: (tab: CohortTabId) => void;
+  getTabHref: (tab: CohortTabId) => string;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   communityName: string;
@@ -60,6 +62,7 @@ function formatRelativeTime(iso?: string): string {
 export const CohortHeader: React.FC<CohortHeaderProps> = ({
   activeTab,
   onSelectTab,
+  getTabHref,
   searchQuery,
   onSearchChange,
   communityName,
@@ -270,8 +273,8 @@ export const CohortHeader: React.FC<CohortHeaderProps> = ({
 
                   <div className="my-2 border-t border-white/[0.07]" />
 
-                  <button
-                    type="button"
+                  <AppLink
+                    href={getTabHref('discover')}
                     onClick={() => {
                       setSwitcherOpen(false);
                       onSelectTab('discover');
@@ -280,7 +283,7 @@ export const CohortHeader: React.FC<CohortHeaderProps> = ({
                   >
                     <Compass className="w-4 h-4 text-[#F59E0B]" strokeWidth={1.75} />
                     <span>Discover Communities</span>
-                  </button>
+                  </AppLink>
                   <button
                     type="button"
                     onClick={() => {
@@ -455,10 +458,9 @@ export const CohortHeader: React.FC<CohortHeaderProps> = ({
             {PRIMARY_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
               return (
-                <button
+                <AppLink
                   key={tab.id}
-                  type="button"
-                  onClick={() => onSelectTab(tab.id)}
+                  href={getTabHref(tab.id)}
                   className={`relative px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium whitespace-nowrap transition-colors z-10 ${
                     isActive ? 'text-[#F4F4F5]' : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
                   }`}
@@ -471,17 +473,15 @@ export const CohortHeader: React.FC<CohortHeaderProps> = ({
                     />
                   )}
                   {tab.label}
-                </button>
+                </AppLink>
               );
             })}
           </div>
 
           {/* Separate Discover Frosted Glass Capsule */}
           <div className="flex items-center gap-3 shrink-0">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              onClick={() => onSelectTab('discover')}
+            <AppLink
+              href={getTabHref('discover')}
               className={`group relative h-9 px-3.5 rounded-full text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 whitespace-nowrap border transition-colors ${
                 activeTab === 'discover'
                   ? 'bg-gradient-to-b from-amber-500/[0.2] to-amber-500/[0.08] border-amber-400/[0.35] text-[#F4F4F5] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
@@ -495,7 +495,7 @@ export const CohortHeader: React.FC<CohortHeaderProps> = ({
                 strokeWidth={1.75}
               />
               <span>Discover</span>
-            </motion.button>
+            </AppLink>
           </div>
         </div>
       </nav>

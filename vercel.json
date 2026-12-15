@@ -5,7 +5,7 @@
       "destination": "https://stephen-by-google.onrender.com/api/:match*"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/|assets/|worklets/).*)",
       "destination": "/index.html"
     }
   ]

@@ -31,7 +31,7 @@ interface CohortRightRailProps {
   communityName: string;
   missionSummary: string;
   stats: CohortSummaryStats;
-  liveSession: CohortLiveSession;
+  liveSession: CohortLiveSession | null;
   members: CohortMember[];
   resources: CohortResourceItem[];
   onTogglePrepTask: (taskId: string) => void;
@@ -52,19 +52,19 @@ export const CohortRightRail: React.FC<CohortRightRailProps> = ({
 }) => {
   const [selectedResource, setSelectedResource] = useState<CohortResourceItem | null>(null);
 
-  const prepDoneCount = liveSession.prepTasks.filter((t) => t.completed).length;
-  const prepTotalCount = liveSession.prepTasks.length;
+  const prepDoneCount = liveSession ? liveSession.prepTasks.filter((t) => t.completed).length : 0;
+  const prepTotalCount = liveSession ? liveSession.prepTasks.length : 0;
   const prepPct = prepTotalCount > 0 ? Math.round((prepDoneCount / prepTotalCount) * 100) : 0;
   const prepAllDone = prepTotalCount > 0 && prepDoneCount === prepTotalCount;
 
-  const countdown = formatCountdownParts(liveSession.secondsUntilStart);
+  const countdown = formatCountdownParts(liveSession ? liveSession.secondsUntilStart : 0);
 
   const sortedStudents = [...members]
     .filter((m) => m.role === 'student')
     .sort((a, b) => b.points30d - a.points30d);
 
   const topFive = sortedStudents.slice(0, 5);
-  const meIndex = sortedStudents.findIndex((m) => m.id === 'stu-me');
+  const meIndex = sortedStudents.findIndex((m) => m.isMe || m.id === 'stu-me');
   const meMember = meIndex >= 0 ? sortedStudents[meIndex] : null;
   const showSeparateMe = meIndex >= 5 && meMember !== null;
 
@@ -99,6 +99,7 @@ export const CohortRightRail: React.FC<CohortRightRailProps> = ({
       </GlassSurface>
 
       {/* ABOVE-THE-FOLD 2: Next Live Session & Pre-Session Prep */}
+      {liveSession ? (
       <GlassSurface staggerIndex={1} className="rounded-[22px] p-5 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2 text-xs font-medium text-[#F4F4F5]">
@@ -207,9 +208,13 @@ export const CohortRightRail: React.FC<CohortRightRailProps> = ({
           <motion.button
             type="button"
             whileTap={{ scale: 0.97 }}
-            onClick={() =>
-              toast.success(`Live session room ready (${liveSession.instructorName})`)
-            }
+            onClick={() => {
+              if (liveSession.meetingUrl && liveSession.meetingUrl.startsWith('http')) {
+                window.open(liveSession.meetingUrl, '_blank', 'noopener,noreferrer');
+              } else {
+                toast.success(`Live session room ready (${liveSession.instructorName})`);
+              }
+            }}
             className="flex-1 h-9 px-3 rounded-full bg-[#FAFAFA] hover:bg-white text-[#0B0C0F] text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] transition-colors"
           >
             <Video className="w-3.5 h-3.5" strokeWidth={2} />
@@ -237,6 +242,17 @@ export const CohortRightRail: React.FC<CohortRightRailProps> = ({
           </motion.button>
         </div>
       </GlassSurface>
+      ) : (
+        <GlassSurface staggerIndex={1} className="rounded-[22px] p-5 space-y-2">
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-[#A1A1AA]">
+            <Clock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.75} />
+            Next Live Session
+          </span>
+          <p className="text-xs text-[#71717A] leading-relaxed">
+            No upcoming live sessions scheduled yet. Check the Calendar tab for future workshops.
+          </p>
+        </GlassSurface>
+      )}
 
       {/* BELOW-THE-FOLD 3: Workspace Leaderboard Snapshot */}
       <GlassSurface staggerIndex={2} className="rounded-[22px] p-5 space-y-3">

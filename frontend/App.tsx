@@ -18,6 +18,36 @@ import { BusinessPortalView } from './components/navigation/BusinessPortalView';
 import { WorkspaceProvider } from './workspaceContext';
 import { RayanChatProvider } from './context/RayanChatContext';
 import { initMockDb } from './utils/mockDb';
+import {
+  getRouteForTab,
+  getTabForPath,
+  isStudentDashboardPath,
+  navigateTo,
+  normalizePathname,
+  usePathname,
+} from './utils/appRoutes';
+
+const isSuperAdminRoute = (pathname: string): boolean => {
+  const clean = normalizePathname(pathname);
+  return (
+    clean === '/superadmin' ||
+    clean.startsWith('/superadmin/') ||
+    clean === '/super-admin' ||
+    clean.startsWith('/super-admin/')
+  );
+};
+
+const isOrgSpaceRoute = (pathname: string): boolean => {
+  const clean = normalizePathname(pathname);
+  return (
+    clean === '/org-space' ||
+    clean.startsWith('/org-space/') ||
+    clean === '/orgspace' ||
+    clean.startsWith('/orgspace/') ||
+    clean === '/coaching' ||
+    clean.startsWith('/coaching/')
+  );
+};
 
 export type Theme = 'light' | 'dark';
 export type AuthType = 'login' | 'signup' | null;
@@ -64,8 +94,15 @@ const AppContent: React.FC = () => {
     }
     return 'dark';
   });
-  const [showDashboard, setShowDashboard] = useState(false);
-  const [initialView, setInitialView] = useState('add_content');
+  const currentPath = usePathname();
+  const [showDashboard, setShowDashboard] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return isStudentDashboardPath(window.location.pathname);
+  });
+  const [initialView, setInitialView] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'sandbox';
+    return getTabForPath(window.location.pathname) || 'sandbox';
+  });
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isHandlingAuthCallback, setIsHandlingAuthCallback] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -75,17 +112,14 @@ const AppContent: React.FC = () => {
     return p.startsWith('/auth/callback') || s.includes('code=') || s.includes('error=') || h.includes('access_token=');
   });
   const [spaceCode, setSpaceCode] = useState('');
-  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
-  const [isOrgManager, setIsOrgManager] = useState(false);
-  const [currentPath, setCurrentPath] = useState(window.location.pathname);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      setCurrentPath(window.location.pathname);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return isSuperAdminRoute(window.location.pathname);
+  });
+  const [isOrgManager, setIsOrgManager] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return isOrgSpaceRoute(window.location.pathname);
+  });
 
   useEffect(() => {
     let active = true;
@@ -103,31 +137,33 @@ const AppContent: React.FC = () => {
           sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
 
           const curPath = window.location.pathname;
-          const isOrgPath = resolvedNext?.startsWith('/org-space') || curPath.startsWith('/org-space');
+          const isOrgPath =
+            Boolean(resolvedNext && isOrgSpaceRoute(resolvedNext)) || isOrgSpaceRoute(curPath);
           const isSuperAdminPath =
-            resolvedNext === '/superadmin' ||
-            resolvedNext === '/super-admin' ||
-            curPath === '/superadmin' ||
-            curPath === '/super-admin' ||
-            curPath.startsWith('/superadmin');
+            Boolean(resolvedNext && isSuperAdminRoute(resolvedNext)) || isSuperAdminRoute(curPath);
 
           if (pendingInviteToken && !isOrgPath && !isSuperAdminPath) {
             const joinUrl = `/join-org?token=${encodeURIComponent(pendingInviteToken)}`;
-            window.history.replaceState({}, '', joinUrl);
-            setCurrentPath('/join-org');
+            navigateTo(joinUrl, { replace: true });
           } else {
             const targetPath = isSuperAdminPath
-              ? '/superadmin'
+              ? resolvedNext && isSuperAdminRoute(resolvedNext)
+                ? resolvedNext
+                : '/superadmin'
               : isOrgPath
-                ? '/org-space'
+                ? resolvedNext && isOrgSpaceRoute(resolvedNext)
+                  ? resolvedNext
+                  : '/org-space'
                 : resolvedNext || '/';
-            window.history.replaceState({}, '', targetPath);
-            setCurrentPath(targetPath);
+            navigateTo(targetPath, { replace: true });
             if (isSuperAdminPath) {
               setIsSuperAdmin(true);
             } else if (isOrgPath) {
               setIsOrgManager(true);
             } else {
+              if (isStudentDashboardPath(targetPath)) {
+                setInitialView(getTabForPath(targetPath) || 'sandbox');
+              }
               setShowDashboard(true);
             }
           }
@@ -135,11 +171,9 @@ const AppContent: React.FC = () => {
         } else if (result.error) {
           console.error('[AUTH_CALLBACK] OAuth error:', result.error);
           toast.error(`Google Sign-In failed: ${result.error}`);
-          window.history.replaceState({}, '', '/login');
-          setCurrentPath('/login');
+          navigateTo('/login', { replace: true });
         } else {
-          window.history.replaceState({}, '', '/');
-          setCurrentPath('/');
+          navigateTo('/', { replace: true });
         }
       }
       if (active) {
@@ -156,28 +190,33 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     initMockDb();
     const path = window.location.pathname;
-    if (path === '/super-admin' || path === '/superadmin' || path.startsWith('/superadmin')) {
+    if (isSuperAdminRoute(path)) {
       setIsSuperAdmin(true);
     }
-    if (path === '/ielts/reading' || path.startsWith('/ielts') || path.startsWith('/reading')) {
+    if (isStudentDashboardPath(path)) {
       setShowDashboard(true);
-      setInitialView('reading_hub');
+      setInitialView(getTabForPath(path) || 'sandbox');
     }
-    if (path === '/support') {
-      setShowDashboard(true);
-      setInitialView('support');
-    }
-    if (path === '/portal/community' || path === '/community' || path.startsWith('/portal/community')) {
-      setShowDashboard(true);
-      setInitialView('community');
-    }
-    if (path === '/coaching/evaluations' || path.startsWith('/coaching')) {
-      setIsOrgManager(true);
-    } else if (path === '/org-space' || path.startsWith('/org')) {
+    if (isOrgSpaceRoute(path)) {
       setIsOrgManager(true);
     }
     localStorage.removeItem('stephen_active_tenant_session');
   }, []);
+
+  useEffect(() => {
+    const clean = normalizePathname(currentPath);
+    setIsSuperAdmin(isSuperAdminRoute(clean));
+    setIsOrgManager(isOrgSpaceRoute(clean));
+    if (isStudentDashboardPath(clean)) {
+      const tab = getTabForPath(clean);
+      if (tab) {
+        setInitialView(tab);
+      }
+      setShowDashboard(true);
+    } else if (clean === '/' && !isAuthenticated) {
+      setShowDashboard(false);
+    }
+  }, [currentPath, isAuthenticated]);
 
   useEffect(() => {
     if (theme === 'dark') {
@@ -199,17 +238,21 @@ const AppContent: React.FC = () => {
     if (!authLoading) {
       if (isAuthenticated) {
         const storedNext = sessionStorage.getItem(POST_AUTH_REDIRECT_KEY)?.trim();
-        if (storedNext?.startsWith('/org-space')) {
+        const curPath = normalizePathname(window.location.pathname);
+        if (storedNext && isOrgSpaceRoute(storedNext)) {
           sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
-          window.history.replaceState({}, '', '/org-space');
-          setCurrentPath('/org-space');
+          navigateTo(storedNext, { replace: true });
           setIsOrgManager(true);
-        } else if (storedNext === '/superadmin' || storedNext === '/super-admin') {
+        } else if (storedNext && isSuperAdminRoute(storedNext)) {
           sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
-          window.history.replaceState({}, '', '/superadmin');
-          setCurrentPath('/superadmin');
+          navigateTo(storedNext, { replace: true });
           setIsSuperAdmin(true);
-        } else {
+        } else if (isOrgSpaceRoute(curPath) || isSuperAdminRoute(curPath)) {
+          // Preserve deep /org-space/* and /superadmin/* routes without overwriting
+        } else if (isStudentDashboardPath(curPath)) {
+          setInitialView(getTabForPath(curPath) || 'sandbox');
+          setShowDashboard(true);
+        } else if (curPath === '/') {
           setShowDashboard(true);
         }
       }
@@ -228,18 +271,18 @@ const AppContent: React.FC = () => {
   };
 
   const handleStartLearning = (view: string = 'add_content') => {
-    if (currentPath !== '/') {
-      window.history.pushState({}, '', '/');
-      setCurrentPath('/');
+    const normalizedView = view === 'add_content' ? 'sandbox' : view;
+    const targetRoute = getRouteForTab(normalizedView);
+    if (targetRoute && !targetRoute.startsWith('#')) {
+      navigateTo(targetRoute);
     }
-    setInitialView(view);
+    setInitialView(normalizedView);
     setShowDashboard(true);
   };
 
   const handleAuthNavigation = (type: AuthType) => {
     const target = type === 'signup' ? '/signup' : '/login';
-    window.history.pushState({}, '', target);
-    setCurrentPath(target);
+    navigateTo(target);
   };
 
   const handleAuthSuccess = (email: string, code: string = '') => {
@@ -252,6 +295,7 @@ const AppContent: React.FC = () => {
     await signOut();
     setSpaceCode('');
     setShowDashboard(false);
+    navigateTo('/');
   };
 
   if (isHandlingAuthCallback || currentPath.startsWith('/auth/callback')) {
@@ -269,8 +313,7 @@ const AppContent: React.FC = () => {
     return (
       <ActivationView
         onComplete={() => {
-          window.history.pushState({}, '', '/');
-          setCurrentPath('/');
+          navigateTo('/');
           window.location.reload();
         }}
       />
@@ -284,12 +327,10 @@ const AppContent: React.FC = () => {
       <>
         <RequestWorkspaceView
           onBack={() => {
-            window.history.pushState({}, '', '/');
-            setCurrentPath('/');
+            navigateTo('/');
           }}
           onGoInstitutionLogin={() => {
-            window.history.pushState({}, '', '/institution/login');
-            setCurrentPath('/institution/login');
+            navigateTo('/institution/login');
           }}
         />
         <Toaster position="bottom-right" />
@@ -305,17 +346,14 @@ const AppContent: React.FC = () => {
       <InstitutionLoginView
         onSuccess={() => {
           sessionStorage.removeItem(POST_AUTH_REDIRECT_KEY);
-          window.history.pushState({}, '', '/org-space');
-          setCurrentPath('/org-space');
+          navigateTo('/org-space');
           setIsOrgManager(true);
         }}
         onSwitchToStudent={() => {
-          window.history.pushState({}, '', '/login');
-          setCurrentPath('/login');
+          navigateTo('/login');
         }}
         onExit={() => {
-          window.history.pushState({}, '', '/');
-          setCurrentPath('/');
+          navigateTo('/');
         }}
       />
     );
@@ -327,13 +365,12 @@ const AppContent: React.FC = () => {
       <>
         <JoinOrgView
           onRequireLogin={() => {
-            window.history.pushState({}, '', '/login');
-            setCurrentPath('/login');
+            navigateTo('/login');
           }}
           onJoined={() => {
-            window.history.pushState({}, '', '/');
-            setCurrentPath('/');
+            setInitialView('sandbox');
             setShowDashboard(true);
+            navigateTo('/overview');
           }}
         />
         <Toaster position="bottom-right" />
@@ -356,21 +393,16 @@ const AppContent: React.FC = () => {
           const pendingInviteToken = sessionStorage.getItem(PENDING_ORG_INVITE_TOKEN_KEY)?.trim();
           if (pendingInviteToken) {
             const joinUrl = `/join-org?token=${encodeURIComponent(pendingInviteToken)}`;
-            window.history.pushState({}, '', joinUrl);
-            setCurrentPath('/join-org');
+            navigateTo(joinUrl);
             return;
           }
           handleAuthSuccess(email, '');
-          window.history.pushState({}, '', '/');
-          setCurrentPath('/');
         }}
         onExit={() => {
-          window.history.pushState({}, '', '/');
-          setCurrentPath('/');
+          navigateTo('/');
         }}
         onSwitchToInstitution={() => {
-          window.history.pushState({}, '', '/institution/login');
-          setCurrentPath('/institution/login');
+          navigateTo('/institution/login');
         }}
       />
     );
@@ -387,8 +419,7 @@ const AppContent: React.FC = () => {
           onAuth={handleAuthNavigation}
           onStartLearning={handleStartLearning}
           onNavigate={(path) => {
-            window.history.pushState({}, '', path);
-            setCurrentPath(path);
+            navigateTo(path);
           }}
         />
       </div>
@@ -406,8 +437,7 @@ const AppContent: React.FC = () => {
           onAuth={handleAuthNavigation}
           onStartLearning={handleStartLearning}
           onNavigate={(path) => {
-            window.history.pushState({}, '', path);
-            setCurrentPath(path);
+            navigateTo(path);
           }}
           subPath={currentPath}
         />
@@ -426,8 +456,7 @@ const AppContent: React.FC = () => {
           onAuth={handleAuthNavigation}
           onStartLearning={handleStartLearning}
           onNavigate={(path) => {
-            window.history.pushState({}, '', path);
-            setCurrentPath(path);
+            navigateTo(path);
           }}
           subPath={currentPath}
         />
@@ -446,8 +475,7 @@ const AppContent: React.FC = () => {
           onAuth={handleAuthNavigation}
           onStartLearning={handleStartLearning}
           onNavigate={(path) => {
-            window.history.pushState({}, '', path);
-            setCurrentPath(path);
+            navigateTo(path);
           }}
           subPath={currentPath}
         />
@@ -456,11 +484,11 @@ const AppContent: React.FC = () => {
   }
 
   const handleOrgAccess = () => {
-    window.history.pushState({}, '', '/org-space');
+    navigateTo('/org-space');
     setIsOrgManager(true);
   };
 
-  if (isOrgManager) {
+  if (isOrgManager || isOrgSpaceRoute(currentPath)) {
     if (authLoading) {
       return (
         <div className="w-screen h-screen bg-[#0D0F12] text-white flex flex-col items-center justify-center gap-3">
@@ -475,19 +503,16 @@ const AppContent: React.FC = () => {
         <>
           <InstitutionLoginView
             onSuccess={() => {
-              window.history.pushState({}, '', '/org-space');
-              setCurrentPath('/org-space');
+              navigateTo('/org-space');
               setIsOrgManager(true);
             }}
             onSwitchToStudent={() => {
               setIsOrgManager(false);
-              window.history.pushState({}, '', '/login');
-              setCurrentPath('/login');
+              navigateTo('/login');
             }}
             onExit={() => {
               setIsOrgManager(false);
-              window.history.pushState({}, '', '/');
-              setCurrentPath('/');
+              navigateTo('/');
             }}
           />
           <Toaster position="bottom-right" />
@@ -495,16 +520,22 @@ const AppContent: React.FC = () => {
       );
     }
 
+    const cleanOrgPath = normalizePathname(currentPath);
     const isCoachingEval =
-      window.location.pathname === '/coaching/evaluations' ||
-      window.location.pathname.startsWith('/coaching');
+      cleanOrgPath === '/coaching/evaluations' || cleanOrgPath.startsWith('/coaching');
     return (
       <div className="w-screen h-screen overflow-hidden bg-canvas text-neutral-200 font-sans">
         <OrgSpaceView
           onExit={() => {
             setIsOrgManager(false);
-            window.history.pushState({}, '', '/');
-            window.location.reload();
+            if (isAuthenticated) {
+              setInitialView('sandbox');
+              setShowDashboard(true);
+              navigateTo('/overview');
+            } else {
+              setShowDashboard(false);
+              navigateTo('/');
+            }
           }}
           initialSubView={isCoachingEval ? 'evaluation_studio' : 'overview_main'}
         />
@@ -513,7 +544,7 @@ const AppContent: React.FC = () => {
     );
   }
 
-  if (isSuperAdmin || currentPath === '/superadmin' || currentPath === '/super-admin' || currentPath.startsWith('/superadmin')) {
+  if (isSuperAdmin || isSuperAdminRoute(currentPath)) {
     return (
       <div className="w-screen h-screen overflow-hidden bg-canvas text-neutral-200 font-sans">
         <SuperAdminView />
@@ -532,7 +563,10 @@ const AppContent: React.FC = () => {
                 toggleTheme={toggleTheme}
                 theme={theme}
                 initialView={initialView}
-                onExit={() => setShowDashboard(false)}
+                onExit={() => {
+                  setShowDashboard(false);
+                  navigateTo('/');
+                }}
                 userEmail={userEmail}
                 userId={userId}
                 spaceCode={spaceCode}
@@ -550,12 +584,10 @@ const AppContent: React.FC = () => {
           userEmail={userEmail}
           onOrgAccess={handleOrgAccess}
           onNavigateInstitutionLogin={() => {
-            window.history.pushState({}, '', '/institution/login');
-            setCurrentPath('/institution/login');
+            navigateTo('/institution/login');
           }}
           onNavigate={(path) => {
-            window.history.pushState({}, '', path);
-            setCurrentPath(path);
+            navigateTo(path);
           }}
         />
       )}

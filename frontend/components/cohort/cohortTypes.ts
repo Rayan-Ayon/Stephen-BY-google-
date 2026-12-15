@@ -50,6 +50,7 @@ export interface CohortAttachment {
 export interface CohortComment {
   id: string;
   authorId: string;
+  authorEmail?: string;
   authorName: string;
   authorInitials: string;
   role: 'instructor' | 'mentor' | 'student';
@@ -63,7 +64,10 @@ export interface CohortComment {
 
 export interface CohortPost {
   id: string;
+  org_id?: string;
+  batch_id?: string | null;
   authorId: string;
+  authorEmail?: string;
   authorName: string;
   authorInitials: string;
   role: 'instructor' | 'mentor' | 'student';
@@ -113,14 +117,19 @@ export interface CohortResourceItem {
 
 export interface CohortCourseLesson {
   id: string;
+  course_id?: string;
   title: string;
   contentType: 'video' | 'pdf' | 'text' | 'audio';
   durationLabel: string;
+  duration_minutes?: number;
   completed: boolean;
   summary: string;
+  content_md?: string;
+  video_url?: string | null;
+  resource_url?: string | null;
   bodyParagraphs: string[];
   chapters?: Array<{ time: string; label: string }>;
-  attachments?: Array<{ name: string; size: string }>;
+  attachments?: Array<{ name: string; size: string; url?: string }>;
 }
 
 export interface CohortCourseModule {
@@ -151,10 +160,16 @@ export interface CohortCalendarEvent {
   title: string;
   dateIso: string; // YYYY-MM-DD
   timeLabel: string;
+  dateTimeLabel?: string;
+  secondsUntilStart?: number;
+  starts_at?: string;
+  ends_at?: string | null;
   category: CalendarEventCategory;
+  event_type?: string;
   instructor: string;
   description: string;
   prepTask: string;
+  prep_checklist?: CohortBeforeClassTask[];
   meetingLink?: string;
   rsvped: boolean;
   reminderSet: boolean;
@@ -162,6 +177,8 @@ export interface CohortCalendarEvent {
 
 export interface CohortMember {
   id: string;
+  user_id?: string | null;
+  email?: string;
   name: string;
   initials: string;
   role: 'instructor' | 'admin' | 'student';
@@ -176,7 +193,10 @@ export interface CohortMember {
   points30d: number;
   points7d: number;
   location: string;
-  batchScope: 'batch' | 'institute';
+  batchScope?: 'batch' | 'institute';
+  batch_id?: string | null;
+  batch_name?: string;
+  isMe?: boolean;
 }
 
 export interface CohortLevelDefinition {
@@ -199,6 +219,8 @@ export interface CohortDirectMessage {
 export interface CohortDirectThread {
   id: string;
   participantId: string;
+  participantUserId?: string | null;
+  participantEmail?: string;
   participantName: string;
   participantInitials: string;
   participantRole: 'instructor' | 'admin' | 'student';
@@ -218,17 +240,21 @@ export type DiscoverCategory =
 
 export interface DiscoverCommunity {
   id: string;
+  slug?: string;
   name: string;
   monogram: string;
-  category: Exclude<DiscoverCategory, 'All'>;
+  category: Exclude<DiscoverCategory, 'All'> | string;
   pitch: string;
   memberCount: number;
   instructorCount: number;
+  courseCount?: number;
   accessType: 'Invite Only' | 'Free Open' | 'Verified Institute';
   branch: string;
   scheduleSummary: string;
   highlights: string[];
   coverVariant: 'grid' | 'lines' | 'waves' | 'steps';
+  alreadyJoined?: boolean;
+  pendingRequest?: boolean;
 }
 
 export interface CohortAboutInfo {

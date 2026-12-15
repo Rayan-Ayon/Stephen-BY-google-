@@ -23,6 +23,7 @@ import {
     persistAttempts,
     clearAttempts,
     transformExamAttemptRow,
+    extractWritingCriteria,
     buildSegments,
     skillLabels,
     BUNDLES,
@@ -202,16 +203,22 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                 const matchedBundle = Object.keys(BUNDLE_LABEL_MAP).find((k) => bundleKey.includes(k));
                 const totalQ = Number(row.total_questions || 0);
                 const correctQ = Number(row.correct_count || 0);
-                const criteria: { label: string; band: number }[] | undefined = Array.isArray(row.answers_payload?.evaluation?.criteria)
+                let criteria: { label: string; band: number }[] | undefined = Array.isArray(row.answers_payload?.evaluation?.criteria)
                     ? row.answers_payload.evaluation.criteria
                         .filter((c: any) => c && (c.label || c.name) && c.band != null)
                         .map((c: any) => ({ label: String(c.label || c.name), band: Number(c.band) }))
                     : undefined;
+                if ((!criteria || criteria.length === 0) && skill === 'writing') {
+                    const parsedW = extractWritingCriteria(row.ai_evaluation || row.answers_payload?.evaluation || row.answers_payload);
+                    if (parsedW.length > 0) criteria = parsedW;
+                }
 
                 dbRows.push({
                     ...base,
                     skill,
                     module: skill,
+                    sourceTable: 'exam_attempts',
+                    rawRow: row,
                     bundle: row.answers_payload?.bundle_label || (matchedBundle ? BUNDLE_LABEL_MAP[matchedBundle] : base.bundle),
                     criteria,
                     createdAtMs: parseCreatedMs(row.created_at, base.date, row.id),
@@ -229,7 +236,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
             for (const row of partRes.value.data) {
                 const skill = normalizeSkill(row.module);
                 const details = row.detailed_results || {};
-                const criteria: { label: string; band: number }[] = [];
+                let criteria: { label: string; band: number }[] = [];
                 if (Array.isArray(details.criteria)) {
                     for (const c of details.criteria) {
                         if (c?.label && (c.score != null || c.band != null)) {
@@ -245,6 +252,9 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                     if (p.fc != null) criteria.push({ label: 'Fluency & Coherence', band: Number(p.fc) });
                     if (p.pr != null) criteria.push({ label: 'Pronunciation', band: Number(p.pr) });
                 }
+                if (criteria.length === 0 && skill === 'writing') {
+                    criteria = extractWritingCriteria(details.evaluation || details);
+                }
 
                 const mistakeTokens: { token: string; type: 'grammar' | 'vocab' | 'logic' }[] = [];
                 if (Array.isArray(details.highlights)) {
@@ -255,25 +265,44 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                     }
                 }
 
+                const aiBand = Number(row.band_score || 0);
+                const overrideBand = row.teacher_override_band != null && Number(row.teacher_override_band) > 0
+                    ? Number(row.teacher_override_band)
+                    : undefined;
+                const effectiveBand = overrideBand ?? aiBand;
+
                 const totalQ = Number(row.total_questions || 0);
                 const rawQ = Number(row.raw_score || 0);
                 const accPct = row.accuracy_percentage != null
                     ? Number(row.accuracy_percentage)
-                    : (totalQ > 0 ? Math.round((rawQ / totalQ) * 100) : Math.round((Number(row.band_score || 0) / 9) * 100));
+                    : (totalQ > 0 ? Math.round((rawQ / totalQ) * 100) : Math.round((effectiveBand / 9) * 100));
+                const rawSecs = row.time_spent_seconds != null ? Number(row.time_spent_seconds) : undefined;
 
                 dbRows.push({
                     id: `part-${row.id}`,
                     skill,
                     module: skill,
-                    band: Number(row.band_score || 0),
+                    sourceTable: 'part_practice_attempts',
+                    rawRow: row,
+                    band: effectiveBand,
+                    aiBand,
+                    teacher_override_band: overrideBand,
+                    teacher_feedback: row.teacher_feedback ?? undefined,
+                    reviewed_by_email: row.reviewed_by_email ?? undefined,
+                    reviewed_at: row.reviewed_at ?? undefined,
+                    review_status: row.review_status ?? undefined,
                     score: totalQ > 0 ? rawQ : undefined,
                     book_number: row.book_number ? Number(row.book_number) : undefined,
                     test_number: row.test_number ? Number(row.test_number) : undefined,
                     is_general: row.category === 'general',
                     title: row.exam_title || row.scoped_target || `${skillLabels[skill]} Drill`,
                     date: formatDateLabel(row.created_at),
-                    timeSpent: row.time_spent_seconds ? Math.max(1, Math.round(row.time_spent_seconds / 60)) : undefined,
+                    timeSpentSeconds: rawSecs && rawSecs > 0 ? rawSecs : undefined,
+                    timeSpent: rawSecs && rawSecs > 0 ? Math.max(1, Math.round(rawSecs / 60)) : undefined,
                     criteria: criteria.length > 0 ? criteria : undefined,
+                    answers_payload: row.user_responses,
+                    raw_answers: row.user_responses,
+                    evaluation: details,
                     createdAtMs: parseCreatedMs(row.created_at, undefined, row.id),
                     mistakeTokens: mistakeTokens.length > 0 ? mistakeTokens : undefined,
                     subSkillNotes: [{
@@ -282,7 +311,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                         accuracyPct: Math.max(0, Math.min(100, accPct)),
                         note: totalQ > 0
                             ? `${rawQ}/${totalQ} correct in ${row.scoped_target || 'Practice Drill'}`
-                            : `Band ${Number(row.band_score || 0).toFixed(1)} in ${row.scoped_target || 'Practice Drill'}`,
+                            : `Band ${effectiveBand.toFixed(1)} in ${row.scoped_target || 'Practice Drill'}`,
                     }],
                 });
             }
@@ -290,20 +319,17 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
 
         if (writingRes.status === 'fulfilled' && Array.isArray(writingRes.value?.data)) {
             for (const row of writingRes.value.data) {
+                const overrideBand = row.teacher_override_band != null && Number(row.teacher_override_band) > 0
+                    ? Number(row.teacher_override_band)
+                    : null;
+                const aiBand = row.overall_band != null ? Number(row.overall_band) : null;
+                const effectiveBand = overrideBand ?? aiBand ?? 0;
+
+                // Filter out abandoned/unscored draft rows (overall_band == null || <= 0)
+                if (effectiveBand <= 0) continue;
+
                 const ev = row.evaluation || {};
-                const criteria: { label: string; band: number }[] = [];
-                if (Array.isArray(ev.criteria)) {
-                    for (const c of ev.criteria) {
-                        const b = c?.band ?? c?.score;
-                        if (b != null) criteria.push({ label: String(c.name || c.label || c.code || 'Criterion'), band: Number(b) });
-                    }
-                } else if (ev.criteria_scores && typeof ev.criteria_scores === 'object') {
-                    const cs = ev.criteria_scores;
-                    if (cs.task_achievement != null || cs.task_response != null) criteria.push({ label: 'Task Response', band: Number(cs.task_achievement ?? cs.task_response) });
-                    if (cs.coherence_cohesion != null) criteria.push({ label: 'Coherence & Cohesion', band: Number(cs.coherence_cohesion) });
-                    if (cs.lexical_resource != null) criteria.push({ label: 'Lexical Resource', band: Number(cs.lexical_resource) });
-                    if (cs.grammatical_accuracy != null || cs.grammatical_range != null) criteria.push({ label: 'Grammar Accuracy', band: Number(cs.grammatical_accuracy ?? cs.grammatical_range) });
-                }
+                const criteria = extractWritingCriteria(ev);
 
                 const essayText = String(row.task2_response || row.task1_response || '');
                 const mistakeTokens: { token: string; type: 'grammar' | 'vocab' | 'logic' }[] = [];
@@ -327,18 +353,38 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                     ? 'full_mock'
                     : (row.task2_response ? 'task2' : 'task1');
 
+                const rawSecs = Number(
+                    row.time_spent_seconds ??
+                    ev.time_spent_seconds ??
+                    ev.timeSpentSeconds ??
+                    (ev.time_spent_minutes != null ? Number(ev.time_spent_minutes) * 60 : undefined) ??
+                    (ev.timeSpentMinutes != null ? Number(ev.timeSpentMinutes) * 60 : undefined) ??
+                    0
+                );
+                const timeSpentSeconds = rawSecs > 0 ? rawSecs : undefined;
+                const timeSpent = timeSpentSeconds ? Math.max(1, Math.round(timeSpentSeconds / 60)) : undefined;
+
                 dbRows.push({
                     id: `writing-${row.id}`,
                     skill: 'writing',
                     module: 'writing',
-                    band: Number(row.overall_band ?? ev.overallBand ?? ev.overall_band ?? 0),
+                    sourceTable: 'writing_submissions',
+                    rawRow: row,
+                    band: effectiveBand,
+                    aiBand: aiBand ?? effectiveBand,
+                    teacher_override_band: overrideBand ?? undefined,
+                    teacher_feedback: row.teacher_feedback ?? undefined,
+                    reviewed_by_email: row.reviewed_by_email ?? undefined,
+                    reviewed_at: row.reviewed_at ?? undefined,
+                    review_status: row.review_status ?? undefined,
                     book_number: book,
                     test_number: test,
                     is_general: row.module_type === 'general',
                     taskType,
                     title: book && test ? `Cambridge ${book} — Test ${test}` : 'Writing Submission',
                     date: formatDateLabel(row.created_at),
-                    timeSpent: taskType === 'full_mock' ? 60 : taskType === 'task2' ? 40 : 20,
+                    timeSpentSeconds,
+                    timeSpent,
                     criteria: criteria.length > 0 ? criteria : undefined,
                     evaluation: row.evaluation,
                     essayText,
@@ -350,13 +396,22 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
 
         if (speakingRes.status === 'fulfilled' && Array.isArray(speakingRes.value?.data)) {
             for (const row of speakingRes.value.data) {
+                const overrideBand = row.teacher_override_band != null && Number(row.teacher_override_band) > 0
+                    ? Number(row.teacher_override_band)
+                    : null;
+                const aiBand = row.overall_band != null ? Number(row.overall_band) : null;
+                const effectiveBand = overrideBand ?? aiBand ?? 0;
+
+                // Filter out unscored/abandoned speaking rows without an evaluated band
+                if (effectiveBand <= 0) continue;
+
                 const fb = row.raw_json_feedback || {};
                 const subScores = fb.sub_scores || {};
                 const criteria: { label: string; band: number }[] = [];
-                const fc = row.fluency_score ?? subScores.fluency;
-                const lr = row.lexical_score ?? subScores.lexical;
-                const gra = row.grammar_score ?? subScores.grammar;
-                const pr = row.pronunciation_score ?? subScores.pronunciation;
+                const fc = row.fluency_score ?? fb.fc_score ?? fb.fcScore ?? subScores.fluency;
+                const lr = row.lexical_score ?? fb.lr_score ?? fb.lrScore ?? subScores.lexical;
+                const gra = row.grammar_score ?? fb.gra_score ?? fb.graScore ?? subScores.grammar;
+                const pr = row.pronunciation_score ?? fb.pr_score ?? fb.prScore ?? subScores.pronunciation;
                 if (fc != null) criteria.push({ label: 'Fluency & Coherence', band: Number(fc) });
                 if (lr != null) criteria.push({ label: 'Lexical Resource', band: Number(lr) });
                 if (gra != null) criteria.push({ label: 'Grammar Accuracy', band: Number(gra) });
@@ -378,14 +433,35 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                     }
                 }
 
+                const qDurSum = Array.isArray(fb.questions)
+                    ? fb.questions.reduce((acc: number, q: any) => acc + Number(q?.durationSeconds || 0), 0)
+                    : 0;
+                const rawSecs = Number(
+                    row.time_spent_seconds ??
+                    fb.duration_seconds ??
+                    fb.time_spent_seconds ??
+                    (qDurSum > 0 ? qDurSum : 0)
+                );
+                const timeSpentSeconds = rawSecs > 0 ? rawSecs : undefined;
+                const timeSpent = timeSpentSeconds ? Math.max(1, Math.round(timeSpentSeconds / 60)) : undefined;
+
                 dbRows.push({
                     id: `speaking-${row.id}`,
                     skill: 'speaking',
                     module: 'speaking',
-                    band: Number(row.teacher_override_band ?? row.overall_band ?? 0),
+                    sourceTable: 'speaking_submissions',
+                    rawRow: row,
+                    band: effectiveBand,
+                    aiBand: aiBand ?? effectiveBand,
+                    teacher_override_band: overrideBand ?? undefined,
+                    teacher_feedback: row.teacher_feedback ?? undefined,
+                    reviewed_by_email: row.reviewed_by_email ?? undefined,
+                    reviewed_at: row.reviewed_at ?? undefined,
+                    review_status: row.review_status ?? undefined,
                     title: row.question_prompt || 'Speaking Studio Session',
                     date: formatDateLabel(row.created_at),
-                    timeSpent: fb.duration_seconds ? Math.max(1, Math.round(fb.duration_seconds / 60)) : 15,
+                    timeSpentSeconds,
+                    timeSpent,
                     criteria: criteria.length > 0 ? criteria : undefined,
                     evaluation: fb,
                     createdAtMs: parseCreatedMs(row.created_at, undefined, row.id),
@@ -394,11 +470,39 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
             }
         }
 
-        const seenIds = new Set<string>(dbRows.map((d) => String(d.id)));
-        const merged: DashboardAttempt[] = [...dbRows];
+        // Deduplicate legacy overlapping rows between writing_submissions/speaking_submissions and exam_attempts
+        const canonicalRichRows = dbRows.filter(
+            (d) => d.sourceTable === 'writing_submissions' || d.sourceTable === 'speaking_submissions'
+        );
+        const dedupedDbRows = dbRows.filter((row) => {
+            if (row.sourceTable !== 'exam_attempts' || (row.skill !== 'writing' && row.skill !== 'speaking')) {
+                return true;
+            }
+            const t1 = row.createdAtMs || 0;
+            const hasRichMatch = canonicalRichRows.some((rich) => {
+                if (rich.skill !== row.skill) return false;
+                const t2 = rich.createdAtMs || 0;
+                const sameBand = Math.abs(Number(rich.band || 0) - Number(row.band || 0)) < 0.01
+                    || (rich.aiBand != null && Math.abs(Number(rich.aiBand) - Number(row.band || 0)) < 0.01);
+                return sameBand && Math.abs(t1 - t2) <= 120000;
+            });
+            return !hasRichMatch;
+        });
+
+        const seenIds = new Set<string>(dedupedDbRows.map((d) => String(d.id)));
+        const merged: DashboardAttempt[] = [...dedupedDbRows];
         localCombinedMap.forEach((loc, key) => {
-            if (!seenIds.has(key)) {
-                merged.push(loc);
+            if (seenIds.has(key)) return;
+            if ((loc.skill === 'writing' || loc.skill === 'speaking') && Number(loc.band || 0) <= 0) return;
+            const tLoc = loc.createdAtMs || 0;
+            const matchesDb = dedupedDbRows.some((db) => {
+                if (db.skill !== loc.skill) return false;
+                if (String(db.id) === `writing-${key}` || String(db.id) === `speaking-${key}`) return true;
+                const sameBand = Math.abs(Number(db.band || 0) - Number(loc.band || 0)) < 0.01;
+                return sameBand && Math.abs(tLoc - (db.createdAtMs || 0)) <= 120000;
+            });
+            if (!matchesDb) {
+                merged.push({ ...loc, sourceTable: loc.sourceTable || 'local' });
             }
         });
 
@@ -421,9 +525,15 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
 
     const [expandedSkill, setExpandedSkill] = React.useState<IeltsSkill | null>(null);
     const [moduleFilter, setModuleFilter] = React.useState<'all' | IeltsSkill>('all');
-    const [statusFilter, setStatusFilter] = React.useState<'all' | 'approved' | 'developing' | 'at-risk'>('all');
+    const [statusFilter, setStatusFilter] = React.useState<'all' | 'target-band' | 'approved' | 'developing' | 'at-risk'>('all');
     const [visibleHistoryCount, setVisibleHistoryCount] = React.useState(HISTORY_PAGE_SIZE);
-    const [analysis, setAnalysis] = React.useState<{ attemptId?: number | string; bundleId?: IeltsBundleId } | null>(null);
+    const [analysis, setAnalysis] = React.useState<{
+        attemptId?: number | string;
+        bundleId?: IeltsBundleId;
+        skill?: IeltsSkill;
+        sourceTable?: IeltsAttempt['sourceTable'];
+        record?: DashboardAttempt;
+    } | null>(null);
     const [showQuickGuide, setShowQuickGuide] = React.useState(false);
     const [hoveredIndex, setHoveredIndex] = React.useState<number | null>(null);
 
@@ -446,35 +556,31 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
             (a.createdAtMs ?? parseCreatedMs(undefined, a.date, a.id))
     );
 
-    // KPI Metrics
+    // KPI Metrics (strictly over scored attempts for bestScore & averages)
+    const scoredAttempts = attempts.filter((a) => a.band > 0);
     const completedCount = attempts.length;
-    const scoredCount = attempts.filter((a) => a.band > 0).length;
-    const bestScore = attempts.length > 0 ? Math.max(...attempts.map((a) => a.band)).toFixed(1) : '0.0';
+    const scoredCount = scoredAttempts.length;
+    const bestScore = scoredAttempts.length > 0 ? Math.max(...scoredAttempts.map((a) => a.band)).toFixed(1) : '0.0';
     const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
     const thisWeekCount = attempts.filter((a) => {
         const ms = a.createdAtMs ?? parseCreatedMs(undefined, a.date, a.id);
         return ms > 0 ? ms >= sevenDaysAgoMs : false;
     }).length;
 
-    // Skills breakdown metrics
-    const readingAttempts = attempts.filter((a) => a.skill === 'reading');
-    const readingCount = readingAttempts.length;
-    const readingAvg = readingCount > 0 ? readingAttempts.reduce((s, a) => s + a.band, 0) / readingCount : 0;
-
-    const listeningAttempts = attempts.filter((a) => a.skill === 'listening');
-    const listeningCount = listeningAttempts.length;
-    const listeningAvg = listeningCount > 0 ? listeningAttempts.reduce((s, a) => s + a.band, 0) / listeningCount : 0;
-
-    const writingAttempts = attempts.filter((a) => a.skill === 'writing');
-    const writingCount = writingAttempts.length;
-    const writingAvg = writingCount > 0 ? writingAttempts.reduce((s, a) => s + a.band, 0) / writingCount : 0;
-
-    const speakingAttempts = attempts.filter((a) => a.skill === 'speaking');
-    const speakingCount = speakingAttempts.length;
-    const speakingAvg = speakingCount > 0 ? speakingAttempts.reduce((s, a) => s + a.band, 0) / speakingCount : 0;
+    // Skills breakdown metrics (strictly over scored attempts band > 0)
+    const calcSkillMetrics = (skill: IeltsSkill) => {
+        const scored = attempts.filter((a) => a.skill === skill && a.band > 0);
+        const count = scored.length;
+        const avg = count > 0 ? scored.reduce((s, a) => s + a.band, 0) / count : 0;
+        return { count, avg };
+    };
+    const { count: readingCount, avg: readingAvg } = calcSkillMetrics('reading');
+    const { count: listeningCount, avg: listeningAvg } = calcSkillMetrics('listening');
+    const { count: writingCount, avg: writingAvg } = calcSkillMetrics('writing');
+    const { count: speakingCount, avg: speakingAvg } = calcSkillMetrics('speaking');
 
     const skillBests = SKILLS.map((skill) => {
-        const skillAttempts = newestFirst.filter((a) => a.skill === skill);
+        const skillAttempts = newestFirst.filter((a) => a.skill === skill && a.band > 0);
         const best = skillAttempts.length > 0 ? Math.max(...skillAttempts.map((a) => a.band)) : 0;
         const recent = skillAttempts[0] ?? null;
         return { skill, best, recent, count: skillAttempts.length, skillAttempts };
@@ -615,7 +721,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
     };
 
     const chart = (() => {
-        const ordered = [...newestFirst].reverse();
+        const ordered = [...newestFirst].filter((a) => a.band > 0).reverse();
         if (ordered.length === 0) return null;
         const width = 640;
         const height = 210;
@@ -997,45 +1103,43 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                         </div>
                                     </div>
 
-                                    {writingCount > 0 && (
-                                        <div>
-                                            <div className="flex items-center justify-between text-sm mb-2">
-                                                <span className="font-medium text-[#F4F4F5]">Writing</span>
-                                                <span className="text-xs font-mono tabular-nums text-[#A1A1AA]">
-                                                    {writingAvg.toFixed(1)} / 9 · {writingCount} test{writingCount === 1 ? '' : 's'}
-                                                </span>
-                                            </div>
-                                            <div className="reports-glass-well h-2 w-full rounded-full overflow-hidden">
-                                                <motion.div
-                                                    initial={{ scaleX: 0 }}
-                                                    animate={{ scaleX: 1 }}
-                                                    transition={{ ...REPORTS_SPRING, delay: 0.1 }}
-                                                    className="h-full bg-amber-400 rounded-full"
-                                                    style={{ width: `${(writingAvg / 9) * 100}%`, transformOrigin: 'left' }}
-                                                />
-                                            </div>
+                                    {/* Writing Row */}
+                                    <div>
+                                        <div className="flex items-center justify-between text-sm mb-2">
+                                            <span className="font-medium text-[#F4F4F5]">Writing</span>
+                                            <span className="text-xs font-mono tabular-nums text-[#A1A1AA]">
+                                                {writingAvg.toFixed(1)} / 9 · {writingCount} test{writingCount === 1 ? '' : 's'}
+                                            </span>
                                         </div>
-                                    )}
+                                        <div className="reports-glass-well h-2 w-full rounded-full overflow-hidden">
+                                            <motion.div
+                                                initial={{ scaleX: 0 }}
+                                                animate={{ scaleX: 1 }}
+                                                transition={{ ...REPORTS_SPRING, delay: 0.1 }}
+                                                className="h-full bg-amber-400 rounded-full"
+                                                style={{ width: `${(writingAvg / 9) * 100}%`, transformOrigin: 'left' }}
+                                            />
+                                        </div>
+                                    </div>
 
-                                    {speakingCount > 0 && (
-                                        <div>
-                                            <div className="flex items-center justify-between text-sm mb-2">
-                                                <span className="font-medium text-[#F4F4F5]">Speaking</span>
-                                                <span className="text-xs font-mono tabular-nums text-[#A1A1AA]">
-                                                    {speakingAvg.toFixed(1)} / 9 · {speakingCount} test{speakingCount === 1 ? '' : 's'}
-                                                </span>
-                                            </div>
-                                            <div className="reports-glass-well h-2 w-full rounded-full overflow-hidden">
-                                                <motion.div
-                                                    initial={{ scaleX: 0 }}
-                                                    animate={{ scaleX: 1 }}
-                                                    transition={{ ...REPORTS_SPRING, delay: 0.15 }}
-                                                    className="h-full bg-violet-400 rounded-full"
-                                                    style={{ width: `${(speakingAvg / 9) * 100}%`, transformOrigin: 'left' }}
-                                                />
-                                            </div>
+                                    {/* Speaking Row */}
+                                    <div>
+                                        <div className="flex items-center justify-between text-sm mb-2">
+                                            <span className="font-medium text-[#F4F4F5]">Speaking</span>
+                                            <span className="text-xs font-mono tabular-nums text-[#A1A1AA]">
+                                                {speakingAvg.toFixed(1)} / 9 · {speakingCount} test{speakingCount === 1 ? '' : 's'}
+                                            </span>
                                         </div>
-                                    )}
+                                        <div className="reports-glass-well h-2 w-full rounded-full overflow-hidden">
+                                            <motion.div
+                                                initial={{ scaleX: 0 }}
+                                                animate={{ scaleX: 1 }}
+                                                transition={{ ...REPORTS_SPRING, delay: 0.15 }}
+                                                className="h-full bg-violet-400 rounded-full"
+                                                style={{ width: `${(speakingAvg / 9) * 100}%`, transformOrigin: 'left' }}
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </ReportsGlassCard>
@@ -1109,7 +1213,14 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                             transition={REPORTS_SPRING}
                                             onClick={(e) => {
                                                 e.stopPropagation();
-                                                setAnalysis({ attemptId: recent?.id });
+                                                if (recent) {
+                                                    setAnalysis({
+                                                        attemptId: recent.id,
+                                                        skill: recent.skill,
+                                                        sourceTable: recent.sourceTable,
+                                                        record: recent,
+                                                    });
+                                                }
                                             }}
                                             disabled={!recent}
                                             className="reports-amber-pill ml-2 shrink-0 px-3 py-1.5 rounded-full text-[#0B0C0F] text-[10px] font-semibold uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
@@ -1206,6 +1317,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                             className="reports-glass-well px-3.5 py-1.5 rounded-full text-xs text-[#E4E4E7] outline-none focus:border-amber-400/40 cursor-pointer"
                         >
                             <option value="all" className="bg-[#121419] text-[#F4F4F5]">All Status</option>
+                            <option value="target-band" className="bg-[#121419] text-[#F4F4F5]">Target Band (7.5+)</option>
                             <option value="approved" className="bg-[#121419] text-[#F4F4F5]">Approved</option>
                             <option value="developing" className="bg-[#121419] text-[#F4F4F5]">Developing</option>
                             <option value="at-risk" className="bg-[#121419] text-[#F4F4F5]">At Risk</option>
@@ -1235,6 +1347,7 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                     <tbody className="divide-y divide-white/[0.05]">
                                         {visibleHistoryRows.map((a, idx) => {
                                             const status = attemptStatus(a.band);
+                                            const isTeacherVerified = a.review_status === 'teacher_verified' || a.teacher_override_band != null;
                                             return (
                                                 <motion.tr
                                                     key={a.id}
@@ -1245,7 +1358,28 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                                         delay: Math.min(idx % HISTORY_PAGE_SIZE, 9) * 0.022,
                                                         ease: REPORTS_EASE,
                                                     }}
-                                                    className="hover:bg-white/[0.03] transition-colors"
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    onClick={() =>
+                                                        setAnalysis({
+                                                            attemptId: a.id,
+                                                            skill: a.skill,
+                                                            sourceTable: a.sourceTable,
+                                                            record: a,
+                                                        })
+                                                    }
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter' || e.key === ' ') {
+                                                            e.preventDefault();
+                                                            setAnalysis({
+                                                                attemptId: a.id,
+                                                                skill: a.skill,
+                                                                sourceTable: a.sourceTable,
+                                                                record: a,
+                                                            });
+                                                        }
+                                                    }}
+                                                    className="hover:bg-white/[0.04] transition-colors cursor-pointer group"
                                                 >
                                                     <td className="py-3.5 pl-4 pr-4 text-xs font-mono tabular-nums text-[#A1A1AA] whitespace-nowrap">{a.date}</td>
                                                     <td className="py-3.5 pr-4">
@@ -1253,13 +1387,21 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                                             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: SKILL_HEX[a.skill] }} />
                                                             <span>
                                                                 {skillLabels[a.skill]}
-                                                                {a.taskType ? ` · ${a.taskType === 'task1' ? 'T1' : 'T2'}` : ''}
+                                                                {a.taskType ? ` · ${a.taskType === 'task1' ? 'T1' : a.taskType === 'task2' ? 'T2' : 'Full'}` : ''}
+                                                                {a.sourceTable === 'part_practice_attempts' ? ` · ${a.rawRow?.scoped_target || 'Drill'}` : ''}
                                                                 {a.bundle ? ` · ${a.bundle}` : ''}
                                                             </span>
                                                         </span>
                                                     </td>
                                                     <td className="py-3.5 pr-4 text-xs font-mono tabular-nums text-[#A1A1AA] whitespace-nowrap">{formatMins(a.timeSpent)}</td>
-                                                    <td className="py-3.5 pr-4 text-sm font-mono font-bold tabular-nums text-amber-400">{a.band.toFixed(1)}</td>
+                                                    <td className="py-3.5 pr-4 text-sm font-mono font-bold tabular-nums text-amber-400">
+                                                        <span>{a.band.toFixed(1)}</span>
+                                                        {isTeacherVerified && a.aiBand != null && Math.abs(a.aiBand - a.band) > 0.01 && (
+                                                            <span className="ml-1.5 text-[10px] font-normal text-[#71717A] line-through">
+                                                                {a.aiBand.toFixed(1)}
+                                                            </span>
+                                                        )}
+                                                    </td>
                                                     <td className="py-3.5 pr-4">
                                                         {a.criteria && a.criteria.length > 0 ? (
                                                             <div className="flex flex-wrap gap-1.5">
@@ -1274,9 +1416,21 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                                                         )}
                                                     </td>
                                                     <td className="py-3.5 pr-4">
-                                                        <span className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] uppercase tracking-wider font-semibold ${status.color}`}>
-                                                            {status.label}
-                                                        </span>
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] uppercase tracking-wider font-semibold ${status.color}`}>
+                                                                    {status.label}
+                                                                </span>
+                                                                {isTeacherVerified && (
+                                                                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                                                        Teacher Verified
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <span className="reports-glass-well px-2 py-0.5 rounded-full text-[10px] font-medium text-[#A1A1AA] group-hover:text-amber-300 group-hover:border-amber-400/30 transition-colors shrink-0">
+                                                                View ↗
+                                                            </span>
+                                                        </div>
                                                     </td>
                                                 </motion.tr>
                                             );
@@ -1449,7 +1603,22 @@ const IELTSDashboard: React.FC<IELTSDashboardProps> = ({ userEmail: _userEmail, 
                 </section>
 
                 {analysis && (
-                    <IELTSAnalysisView isModal={true} attemptId={analysis.attemptId} bundleId={analysis.bundleId} onClose={() => setAnalysis(null)} />
+                    <IELTSAnalysisView
+                        isModal={true}
+                        attemptId={analysis.attemptId}
+                        bundleId={analysis.bundleId}
+                        skillModule={analysis.skill}
+                        sourceTable={analysis.sourceTable}
+                        attemptRecord={analysis.record}
+                        bookNumber={analysis.record?.book_number}
+                        testNumber={analysis.record?.test_number}
+                        answersPayload={analysis.record?.answers_payload || analysis.record?.raw_answers}
+                        title={analysis.record?.title}
+                        timeSpent={analysis.record?.timeSpentSeconds ?? (analysis.record?.timeSpent ? analysis.record.timeSpent * 60 : undefined)}
+                        bandScoreProp={analysis.record?.band}
+                        scoreProp={analysis.record?.score}
+                        onClose={() => setAnalysis(null)}
+                    />
                 )}
 
                 {/* Quick Guide Liquid Glass Sheet */}

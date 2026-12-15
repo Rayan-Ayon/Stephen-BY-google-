@@ -9,11 +9,18 @@ export interface IeltsAttempt {
     module?: IeltsSkill;
     module_type?: string;
     band: number;
+    aiBand?: number;
+    teacher_override_band?: number;
+    teacher_feedback?: string;
+    reviewed_by_email?: string;
+    reviewed_at?: string;
+    review_status?: string;
     title?: string;
     score?: number;
     taskType?: 'task1' | 'task2' | 'full_mock';
     date: string;
     timeSpent?: number;
+    timeSpentSeconds?: number;
     criteria?: { label: string; band: number }[];
     bundle?: string;
     book_number?: number;
@@ -32,6 +39,8 @@ export interface IeltsAttempt {
     essayText?: string;
     prompt?: string;
     wordCount?: number;
+    sourceTable?: 'exam_attempts' | 'writing_submissions' | 'speaking_submissions' | 'part_practice_attempts' | 'local';
+    rawRow?: any;
 }
 
 export const ATTEMPTS_UPDATED_EVENT = 'ielts-attempts-updated';
@@ -82,10 +91,14 @@ export const persistAttempts = (next: IeltsAttempt[], userId?: string) => {
     localStorage.setItem(key, JSON.stringify(next));
 };
 
-export const addAttempt = (attempt: IeltsAttempt) => {
+export const addAttempt = (attempt: IeltsAttempt, options?: { skipRemoteSync?: boolean }) => {
     const next = [attempt, ...readAttempts()].slice(0, 60);
     persistAttempts(next);
     notifyAttemptsUpdated();
+
+    if (options?.skipRemoteSync) {
+        return next;
+    }
 
     // Asynchronously replicate attempt into Supabase telemetry table
     try {
@@ -97,7 +110,7 @@ export const addAttempt = (attempt: IeltsAttempt) => {
             bandScore: attempt.band,
             correctCount: attempt.score || 0,
             totalQuestions: 40,
-            timeSpentSeconds: (attempt.timeSpent || 0) * 60,
+            timeSpentSeconds: attempt.timeSpentSeconds ?? (attempt.timeSpent || 0) * 60,
             answersPayload: attempt.answers_payload || attempt.raw_answers || {},
             bookNumber: attempt.book_number ? Number(attempt.book_number) : undefined,
             testNumber: attempt.test_number ? Number(attempt.test_number) : undefined,
@@ -593,6 +606,81 @@ export const skillDotColors: Record<IeltsSkill, string> = {
     speaking: 'bg-violet-400',
 };
 
+function readCriterionNumeric(critObj: any, keys: string[]): number | null {
+    if (!critObj || typeof critObj !== 'object') return null;
+    for (const key of keys) {
+        const raw = critObj[key];
+        if (raw !== undefined && raw !== null) {
+            if (typeof raw === 'number' && !Number.isNaN(raw)) return raw;
+            if (typeof raw === 'object') {
+                const nested = Number(raw.score ?? raw.band);
+                if (!Number.isNaN(nested)) return nested;
+            }
+            const parsed = Number(raw);
+            if (!Number.isNaN(parsed)) return parsed;
+        }
+    }
+    return null;
+}
+
+export function extractWritingCriteria(ev: any): { label: string; band: number }[] {
+    if (!ev || typeof ev !== 'object') return [];
+
+    if (Array.isArray(ev.criteria)) {
+        const out: { label: string; band: number }[] = [];
+        for (const c of ev.criteria) {
+            const b = c?.band ?? c?.score;
+            if (b != null && !Number.isNaN(Number(b))) {
+                out.push({ label: String(c.name || c.label || c.title || c.code || 'Criterion'), band: Number(b) });
+            }
+        }
+        if (out.length > 0) return out;
+    }
+
+    const extractFour = (critObj: any): { tr: number | null; cc: number | null; lr: number | null; gra: number | null } => ({
+        tr: readCriterionNumeric(critObj, ['tr', 'ta', 'taskResponse', 'task_response', 'taskAchievement', 'task_achievement']),
+        cc: readCriterionNumeric(critObj, ['cc', 'coherenceCohesion', 'coherence_cohesion', 'coherence']),
+        lr: readCriterionNumeric(critObj, ['lr', 'lexicalResource', 'lexical_resource', 'lexical']),
+        gra: readCriterionNumeric(critObj, ['gra', 'grammaticalRange', 'grammatical_range', 'grammaticalAccuracy', 'grammatical_accuracy', 'grammar']),
+    });
+
+    const t1Crit = ev.task1?.criteria && typeof ev.task1.criteria === 'object' ? extractFour(ev.task1.criteria) : null;
+    const t2Crit = ev.task2?.criteria && typeof ev.task2.criteria === 'object' ? extractFour(ev.task2.criteria) : null;
+
+    if (t1Crit || t2Crit) {
+        const combine = (v1: number | null, v2: number | null): number | null => {
+            if (v1 != null && v2 != null) return roundToHalf((v1 + 2 * v2) / 3);
+            return v2 ?? v1;
+        };
+        const out: { label: string; band: number }[] = [];
+        const tr = combine(t1Crit?.tr ?? null, t2Crit?.tr ?? null);
+        const cc = combine(t1Crit?.cc ?? null, t2Crit?.cc ?? null);
+        const lr = combine(t1Crit?.lr ?? null, t2Crit?.lr ?? null);
+        const gra = combine(t1Crit?.gra ?? null, t2Crit?.gra ?? null);
+        if (tr != null) out.push({ label: t2Crit ? 'Task Response' : 'Task Achievement', band: tr });
+        if (cc != null) out.push({ label: 'Coherence & Cohesion', band: cc });
+        if (lr != null) out.push({ label: 'Lexical Resource', band: lr });
+        if (gra != null) out.push({ label: 'Grammar Accuracy', band: gra });
+        if (out.length > 0) return out;
+    }
+
+    const flatSource = (ev.criteria_scores && typeof ev.criteria_scores === 'object')
+        ? ev.criteria_scores
+        : (ev.criteria && typeof ev.criteria === 'object' && !Array.isArray(ev.criteria) ? ev.criteria : null);
+
+    if (flatSource) {
+        const four = extractFour(flatSource);
+        const out: { label: string; band: number }[] = [];
+        if (four.tr != null) out.push({ label: 'Task Response', band: four.tr });
+        if (four.cc != null) out.push({ label: 'Coherence & Cohesion', band: four.cc });
+        if (four.lr != null) out.push({ label: 'Lexical Resource', band: four.lr });
+        if (four.gra != null) out.push({ label: 'Grammar Accuracy', band: four.gra });
+        if (out.length > 0) return out;
+    }
+
+    return [];
+}
+
 export function transformExamAttemptRow(row: any, defaultSkill: IeltsSkill = 'reading'): IeltsAttempt {
     const skill = (row.module || defaultSkill) as IeltsSkill;
 
@@ -633,18 +721,34 @@ export function transformExamAttemptRow(row: any, defaultSkill: IeltsSkill = 're
         }
     }
 
+    const aiBand = Number(row.band_score || 0);
+    const overrideBand = row.teacher_override_band != null && Number(row.teacher_override_band) > 0
+        ? Number(row.teacher_override_band)
+        : undefined;
+    const effectiveBand = overrideBand ?? aiBand;
+    const rawSecs = row.time_spent_seconds != null ? Number(row.time_spent_seconds) : undefined;
+
     return {
         id: row.id,
         skill,
         module: skill,
-        band: Number(row.band_score || 0),
+        band: effectiveBand,
+        aiBand,
+        teacher_override_band: overrideBand,
+        teacher_feedback: row.teacher_feedback ?? undefined,
+        reviewed_by_email: row.reviewed_by_email ?? undefined,
+        reviewed_at: row.reviewed_at ?? undefined,
+        review_status: row.review_status ?? undefined,
         score: row.correct_count,
         book_number: book,
         test_number: test,
         is_general: isGen,
         title,
+        test_id: row.test_id,
+        category: row.category,
         date: new Date(row.created_at || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-        timeSpent: Math.max(1, Math.round((row.time_spent_seconds || 0) / 60)),
+        timeSpentSeconds: rawSecs && rawSecs > 0 ? rawSecs : undefined,
+        timeSpent: rawSecs && rawSecs > 0 ? Math.max(1, Math.round(rawSecs / 60)) : undefined,
         answers_payload: row.answers_payload,
         raw_answers: row.answers_payload,
     };
